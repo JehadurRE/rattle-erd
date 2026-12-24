@@ -16,7 +16,7 @@ jobs:
 
       # The rattleup release the sister projects used is no longer
       # downloadable (404 on 24 Dec 2026). The rattle-tools "full"
-      # image ships the same rattle-run interface with the standard
+      # image ships rattle-build with the standard
       # library proofs baked in, so --proved works offline.
       - name: Build, test, check and verify --proved (toolchain image)
         run: |
@@ -35,7 +35,7 @@ jobs:
                 ./build/rattle-erd --check "$f" > /dev/null
               done
               ./build/rattle-erd --check examples/large-erp.sql
-              rattle-build --proved --release -o build/rattle-erd-proved src/main.rt
+              mkdir -p build && rattle-build --proved --release -o /src/build/rattle-erd-proved src/main.rt
               ./build/rattle-erd-proved --version
               printf "CREATE TABLE t (id int PRIMARY KEY);\n" | ./build/rattle-erd-proved - | grep -q "<svg"
               ls -la build/

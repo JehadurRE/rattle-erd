@@ -30,8 +30,9 @@ release/launch; never tag/release without JR).
 - Build: `bin/rattle-run --build-only -o build/rattle-erd src/main.rt`
   (`--release`, `--proved` variants). `RATTLE_RUN` env overrides in tests.
 - Test: `./tests/run.sh` (42 golden fixtures + CLI/filter/fuzz checks).
-- CI: .github/workflows/ci.yml downloads+caches the toolchain, builds,
-  tests, --check fixtures/examples, verifies --proved build.
+- CI: .github/workflows/ci.yml runs build/tests/--check/--proved in
+  the ghcr.io/rattle-tools/rattle:full image (the rattleup release
+  the sister projects used returned 404 on 24 Dec 2026).
 
 ## Layout
 - `tokenize` (shared, bracket-quote mode per format) -> `parse_sql` /
