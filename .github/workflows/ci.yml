@@ -14,48 +14,25 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Cache Rattle toolchain
-        id: toolchain-cache
-        uses: actions/cache@v4
-        with:
-          path: ~/rattle-toolchain
-          key: rattle-foundation-v0.1.0-preview.2
-
-      # The rattleup release this originally used is no longer
-      # downloadable (404 on 24 Dec 2026); the Rattle Foundation
-      # preview ships the same rattle-x86_64-linux layout.
-      - name: Download Rattle toolchain (Rattle Foundation preview)
-        if: steps.toolchain-cache.outputs.cache-hit != 'true'
+      # The rattleup release the sister projects used is no longer
+      # downloadable (404 on 24 Dec 2026). The rattle-tools "full"
+      # image ships the same rattle-run interface with the standard
+      # library proofs baked in, so --proved works offline.
+      - name: Build, test, check and verify --proved (toolchain image)
         run: |
           set -euo pipefail
-          mkdir -p ~/rattle-toolchain
-          cd ~/rattle-toolchain
-          curl -fsSL -o rattle-x86_64-linux.tar.xz \
-            https://github.com/rattle-foundation/rattle/releases/download/v0.1.0-preview.2/rattle-x86_64-linux.tar.xz
-          echo "66f6d9ab1eab50afab4fb327db193996cc01487e0e582042742ddf9201189d79  rattle-x86_64-linux.tar.xz" | sha256sum -c -
-          tar xJf rattle-x86_64-linux.tar.xz
-          rm rattle-x86_64-linux.tar.xz
-          find ~/rattle-toolchain -maxdepth 3 -name rattle-run
-
-      - name: Build and test
-        env:
-          RATTLE_RUN: /home/runner/rattle-toolchain/rattle-x86_64-linux/bin/rattle-run
-        run: ./tests/run.sh
-
-      - name: Check every fixture and example parses
-        run: |
-          set -euo pipefail
-          for f in tests/*.sql tests/*.dbml tests/*.prisma examples/*.sql examples/*.dbml examples/*.prisma; do
-            ./build/rattle-erd --check "$f" > /dev/null
-          done
-          ./build/rattle-erd --check examples/large-erp.sql
-
-      - name: Verify --proved build
-        env:
-          RATTLE_RUN: /home/runner/rattle-toolchain/rattle-x86_64-linux/bin/rattle-run
-        run: |
-          set -euo pipefail
-          "$RATTLE_RUN" --proved --release --build-only -o build/rattle-erd-proved src/main.rt
-          ./build/rattle-erd-proved --version
-          printf 'CREATE TABLE t (id int PRIMARY KEY);\n' | ./build/rattle-erd-proved - | grep -q '<svg'
-          ls -la build/
+          docker run --rm -v "$PWD:/src" -w /src \
+            --entrypoint sh ghcr.io/rattle-tools/rattle:full -c '
+              set -eu
+              command -v rattle-run
+              command -v python3 || echo "no python3 in image"
+              RATTLE_RUN="$(command -v rattle-run)" ./tests/run.sh
+              for f in tests/*.sql tests/*.dbml tests/*.prisma examples/*.sql examples/*.dbml examples/*.prisma; do
+                ./build/rattle-erd --check "$f" > /dev/null
+              done
+              ./build/rattle-erd --check examples/large-erp.sql
+              rattle-run --proved --release --build-only -o build/rattle-erd-proved src/main.rt
+              ./build/rattle-erd-proved --version
+              printf "CREATE TABLE t (id int PRIMARY KEY);\n" | ./build/rattle-erd-proved - | grep -q "<svg"
+              ls -la build/
+            '
