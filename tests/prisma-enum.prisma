@@ -1,0 +1,9 @@
+enum Role {
+  USER
+  ADMIN
+}
+model User {
+  id Int @id
+  role Role @default(USER)
+  roles Role[]
+}

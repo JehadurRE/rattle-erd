@@ -1,0 +1,9 @@
+Enum order_status {
+  pending
+  paid
+  shipped
+}
+Table orders {
+  id int [pk]
+  status order_status [not null]
+}

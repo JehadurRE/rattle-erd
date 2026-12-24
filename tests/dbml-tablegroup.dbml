@@ -1,0 +1,12 @@
+Table users { id int [pk] email varchar }
+Table sessions { id int [pk] user_id int }
+Table invoices { id int [pk] user_id int }
+Ref: sessions.user_id > users.id
+Ref: invoices.user_id > users.id
+TableGroup identity {
+  users
+  sessions
+}
+TableGroup billing {
+  invoices
+}

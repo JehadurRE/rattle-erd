@@ -1,0 +1,7 @@
+model Account {
+  id Int @id
+  email String @unique
+  orgId Int
+  slug String
+  @@unique([orgId, slug])
+}

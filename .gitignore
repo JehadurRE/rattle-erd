@@ -1,0 +1,5 @@
+/build/
+/rattle-erd
+benchmarks/small.sql
+benchmarks/medium.sql
+benchmarks/large.sql

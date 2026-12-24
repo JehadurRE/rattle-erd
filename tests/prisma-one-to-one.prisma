@@ -1,0 +1,10 @@
+model User {
+  id Int @id
+  profile Profile?
+}
+model Profile {
+  id Int @id
+  bio String?
+  userId Int @unique
+  user User @relation(fields: [userId], references: [id])
+}

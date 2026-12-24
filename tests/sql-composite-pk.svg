@@ -1,0 +1,51 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="498.6" height="315" viewBox="0 0 498.6 315" font-family="'Segoe UI','Noto Sans','Noto Sans Bengali',Helvetica,Arial,sans-serif">
+<title>Entity-relationship diagram: 3 tables, 2 relations</title>
+<rect width="498.6" height="315" fill="#ffffff"/>
+<path d="M205.5 75.5 L301.5 75.5" fill="none" stroke="#5b7fa6" stroke-width="1.5"><title>order_items.order_id → orders.id</title></path>
+<line x1="216.5" y1="83.5" x2="216.5" y2="67.5" stroke="#5b7fa6" stroke-width="1.8"/>
+<line x1="290.5" y1="67.5" x2="290.5" y2="83.5" stroke="#5b7fa6" stroke-width="1.8"/>
+<rect x="229.4" y="59" width="48.1" height="15" rx="3" fill="#ffffff" fill-opacity="0.88"/>
+<text x="253.5" y="70" font-size="10.5" text-anchor="middle" fill="#6b7a89">order_id</text>
+<path d="M36 94.5 L18 94.5 L18 242.5 L45.7 242.5" fill="none" stroke="#5b7fa6" stroke-width="1.5"><title>order_items.product_id → products.id</title></path>
+<line x1="25" y1="86.5" x2="25" y2="102.5" stroke="#5b7fa6" stroke-width="1.8"/>
+<line x1="34.7" y1="234.5" x2="34.7" y2="250.5" stroke="#5b7fa6" stroke-width="1.8"/>
+<rect x="2" y="161" width="59.9" height="15" rx="3" fill="#ffffff" fill-opacity="0.88"/>
+<text x="31.9" y="172" font-size="10.5" text-anchor="middle" fill="#6b7a89">product_id</text>
+<g><title>order_items</title>
+<rect x="36" y="36" width="169.5" height="95" rx="6" fill="#ffffff" stroke="#8aa0b8" stroke-width="1.4"/>
+<path d="M36 42 a6 6 0 0 1 6 -6 h157.5 a6 6 0 0 1 6 6 v24 h-169.5 Z" fill="#4b2f7c"/>
+<text x="46" y="55.5" font-size="13.5" font-weight="bold" fill="#ffffff">order_items</text>
+<text x="46" y="79.5" font-size="12.5" font-weight="bold" fill="#1c2733">order_id<title>order_id bigint NOT NULL</title></text>
+<text x="195.5" y="79.5" font-size="11.5" text-anchor="end" fill="#6b7a89">bigint</text>
+<text x="156.4" y="79" font-size="9.5" font-weight="bold" text-anchor="end" fill="#2f4b7c">PK FK</text>
+<rect x="37" y="85" width="167.5" height="19" fill="#f2f6fb"/>
+<text x="46" y="98.5" font-size="12.5" font-weight="bold" fill="#1c2733">product_id<title>product_id bigint NOT NULL</title></text>
+<text x="195.5" y="98.5" font-size="11.5" text-anchor="end" fill="#6b7a89">bigint</text>
+<text x="156.4" y="98" font-size="9.5" font-weight="bold" text-anchor="end" fill="#2f4b7c">PK FK</text>
+<text x="46" y="117.5" font-size="12.5" fill="#1c2733">quantity<title>quantity int NOT NULL</title></text>
+<text x="195.5" y="117.5" font-size="11.5" text-anchor="end" fill="#6b7a89">int</text>
+</g>
+<g><title>orders</title>
+<rect x="301.5" y="36" width="161.1" height="76" rx="6" fill="#ffffff" stroke="#8aa0b8" stroke-width="1.4"/>
+<path d="M301.5 42 a6 6 0 0 1 6 -6 h149.1 a6 6 0 0 1 6 6 v24 h-161.1 Z" fill="#4b2f7c"/>
+<text x="311.5" y="55.5" font-size="13.5" font-weight="bold" fill="#ffffff">orders</text>
+<text x="311.5" y="79.5" font-size="12.5" font-weight="bold" fill="#1c2733">id<title>id bigint NOT NULL</title></text>
+<text x="452.6" y="79.5" font-size="11.5" text-anchor="end" fill="#6b7a89">bigint</text>
+<text x="413.6" y="79" font-size="9.5" font-weight="bold" text-anchor="end" fill="#2f4b7c">PK</text>
+<rect x="302.5" y="85" width="159.1" height="19" fill="#f2f6fb"/>
+<text x="311.5" y="98.5" font-size="12.5" fill="#1c2733">placed_at<title>placed_at timestamptz</title></text>
+<text x="452.6" y="98.5" font-size="11.5" text-anchor="end" fill="#6b7a89">timestamptz</text>
+</g>
+<g><title>products</title>
+<rect x="45.7" y="203" width="150" height="76" rx="6" fill="#ffffff" stroke="#8aa0b8" stroke-width="1.4"/>
+<path d="M45.7 209 a6 6 0 0 1 6 -6 h138 a6 6 0 0 1 6 6 v24 h-150 Z" fill="#2f6b7c"/>
+<text x="55.7" y="222.5" font-size="13.5" font-weight="bold" fill="#ffffff">products</text>
+<text x="55.7" y="246.5" font-size="12.5" font-weight="bold" fill="#1c2733">id<title>id bigint NOT NULL</title></text>
+<text x="185.7" y="246.5" font-size="11.5" text-anchor="end" fill="#6b7a89">bigint</text>
+<text x="146.7" y="246" font-size="9.5" font-weight="bold" text-anchor="end" fill="#2f4b7c">PK</text>
+<rect x="46.7" y="252" width="148" height="19" fill="#f2f6fb"/>
+<text x="55.7" y="265.5" font-size="12.5" fill="#1c2733">sku<title>sku varchar(40) NOT NULL</title></text>
+<text x="185.7" y="265.5" font-size="11.5" text-anchor="end" fill="#6b7a89">varchar(40)</text>
+<text x="117" y="265" font-size="9.5" font-weight="bold" text-anchor="end" fill="#2f4b7c">UK</text>
+</g>
+</svg>

@@ -1,0 +1,9 @@
+Project shop {
+  database_type: 'PostgreSQL'
+  Note: 'Demo shop'
+}
+Table products { id int [pk] name varchar price decimal }
+Table carts { id int [pk] }
+Table cart_items { id int [pk] cart_id int product_id int qty int }
+Ref: cart_items.cart_id > carts.id
+Ref: cart_items.product_id > products.id

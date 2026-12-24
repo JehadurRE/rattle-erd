@@ -1,0 +1,11 @@
+Table users {
+  id int [pk]
+  email varchar [unique]
+  org_id int
+  indexes {
+    (org_id, email) [unique]
+    email [name: 'idx_email']
+  }
+}
+Table orgs { id int [pk] }
+Ref: users.org_id > orgs.id

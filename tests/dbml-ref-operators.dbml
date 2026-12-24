@@ -1,0 +1,8 @@
+Table users { id int [pk] }
+Table posts { id int [pk] user_id int }
+Table profiles { id int [pk] user_id int }
+Table tags { id int [pk] }
+Table post_tags { post_id int tag_id int }
+Ref: users.id < posts.user_id
+Ref: profiles.user_id - users.id
+Ref: post_tags.post_id <> tags.id

@@ -1,0 +1,9 @@
+Table users [headercolor: #3498db] {
+  id int [pk]
+  name varchar
+}
+Table posts [headercolor: #e74c3c, note: 'Blog posts'] {
+  id int [pk]
+  author_id int
+}
+Ref: posts.author_id > users.id

@@ -1,0 +1,4 @@
+Table users { id int [pk] }
+Table posts { id int [pk] author_id int editor_id int }
+Ref author: posts.author_id > users.id
+Ref editor: posts.editor_id > users.id

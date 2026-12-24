@@ -1,0 +1,60 @@
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+enum Plan {
+  FREE
+  PRO
+  TEAM
+}
+
+model Tenant {
+  id       String    @id @default(uuid())
+  name     String
+  plan     Plan      @default(FREE)
+  users    User[]
+  projects Project[]
+}
+
+model User {
+  id       String    @id @default(uuid())
+  tenantId String
+  tenant   Tenant    @relation(fields: [tenantId], references: [id])
+  email    String    @unique
+  name     String?
+  tasks    Task[]    @relation("Assignee")
+  comments Comment[]
+}
+
+model Project {
+  id       String @id @default(uuid())
+  tenantId String
+  tenant   Tenant @relation(fields: [tenantId], references: [id])
+  name     String
+  tasks    Task[]
+}
+
+model Task {
+  id         String    @id @default(uuid())
+  projectId  String
+  project    Project   @relation(fields: [projectId], references: [id])
+  assigneeId String?
+  assignee   User?     @relation("Assignee", fields: [assigneeId], references: [id])
+  title      String
+  done       Boolean   @default(false)
+  comments   Comment[]
+}
+
+model Comment {
+  id       String @id @default(uuid())
+  taskId   String
+  task     Task   @relation(fields: [taskId], references: [id])
+  authorId String
+  author   User   @relation(fields: [authorId], references: [id])
+  body     String
+}

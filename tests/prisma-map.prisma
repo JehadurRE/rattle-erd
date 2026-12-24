@@ -1,0 +1,12 @@
+model User {
+  id Int @id @map("user_id")
+  emailAddress String @map("email_address")
+  posts Post[]
+  @@map("app_users")
+}
+model Post {
+  id Int @id
+  authorId Int @map("author_id")
+  author User @relation(fields: [authorId], references: [id])
+  @@map("blog_posts")
+}

@@ -1,0 +1,64 @@
+Project ecommerce {
+  database_type: 'PostgreSQL'
+}
+
+Table customers {
+  id bigint [pk]
+  email varchar [unique, not null]
+  name varchar [not null]
+  created_at timestamp
+}
+
+Table orders {
+  id bigint [pk]
+  customer_id bigint [not null]
+  status varchar [not null, default: 'pending']
+  total decimal [not null]
+  placed_at timestamp
+}
+
+Table products {
+  id bigint [pk]
+  sku varchar [unique, not null]
+  name varchar [not null]
+  price decimal [not null]
+}
+
+Table order_items {
+  order_id bigint [pk]
+  product_id bigint [pk]
+  quantity int [not null, default: 1]
+  unit_price decimal [not null]
+}
+
+Table payments {
+  id bigint [pk]
+  order_id bigint [unique, not null]
+  method varchar [not null]
+  paid_at timestamp
+}
+
+Table shipments {
+  id bigint [pk]
+  order_id bigint [not null]
+  carrier varchar
+  tracking varchar [unique]
+  shipped_at timestamp
+}
+
+Ref: orders.customer_id > customers.id
+Ref: order_items.order_id > orders.id
+Ref: order_items.product_id > products.id
+Ref: payments.order_id - orders.id
+Ref: shipments.order_id > orders.id
+
+TableGroup sales {
+  customers
+  orders
+  order_items
+}
+
+TableGroup fulfilment {
+  payments
+  shipments
+}

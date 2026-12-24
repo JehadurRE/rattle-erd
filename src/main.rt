@@ -1,0 +1,3026 @@
+//! rattle-erd: SQL DDL / DBML / Prisma schema -> crow's-foot ER diagram SVG,
+//! in 100% Rattle. Zero dependencies: no Python, Graphviz, Node or Chromium.
+//! Clean-room implementation from the public SQL, DBML and Prisma language
+//! documentation. MIT license.
+
+#![dialect(Rust)]
+
+use std::io::{Read, Write};
+
+const VERSION: &str = "0.1.0";
+const USAGE: &str = "rattle-erd 0.1.0 — SQL / DBML / Prisma schemas to crow's-foot ER diagram SVG, in 100% Rattle
+
+USAGE:
+    rattle-erd [OPTIONS] [input.sql|input.dbml|input.prisma|-]
+
+ARGS:
+    [input]           Schema file; '-' (or no input) reads stdin.
+                      Format is auto-detected from the extension, then
+                      from the content; override with --from.
+
+OPTIONS:
+    -o, --output <f>  Write SVG to <f> instead of stdout
+        --from <fmt>  Input format: sql | dbml | prisma
+        --theme <t>   light (default) | dark | path to a theme file
+                      (key = #hex lines; keys: background, header,
+                      header-text, box, border, text, muted, edge, accent)
+        --dark        Shortcut for --theme dark
+        --no-types    Hide column types
+        --hide-columns-except-keys
+                      Compact overview: only PK/FK/UK columns
+        --keys-only   Alias for --hide-columns-except-keys
+        --include <g> Only tables matching glob <g> (repeatable, comma ok)
+        --exclude <g> Drop tables matching glob <g> (repeatable, comma ok)
+        --hide-fk-to <t>
+                      Hide foreign-key links to table <t> (repeatable);
+                      handy for tenant_id-style links
+        --check       Parse + layout only; print a JSON report
+                      (tables, relations, overlaps, edges through
+                      tables, crossings) for CI
+    -h, --help        Print this help
+    -v, --version     Print version
+
+EXAMPLES:
+    rattle-erd schema.sql -o erd.svg
+    rattle-erd schema.dbml --theme dark > erd.svg
+    cat schema.prisma | rattle-erd - --keys-only > overview.svg
+    rattle-erd --check schema.sql
+    rattle-erd schema.sql --exclude 'audit_*' --hide-fk-to tenants
+";
+
+// ---------- data model ----------
+
+#[derive(Clone)]
+struct Column {
+    name: String,
+    typ: String,
+    pk: bool,
+    fk: bool,
+    uk: bool,
+    not_null: bool,
+    note: String,
+}
+
+#[derive(Clone)]
+struct Table {
+    name: String,  // display name (may be schema-qualified)
+    alias: String, // alternate lookup name (Prisma model, DBML alias)
+    note: String,
+    group: String,
+    cols: Vec<Column>,
+}
+
+#[derive(Clone)]
+struct Rel {
+    from: i64, // table index (the FK / referencing side for SQL)
+    from_col: String,
+    to: i64, // referenced table index
+    to_col: String,
+    from_card: String, // one | many | one-opt | many-opt
+    to_card: String,
+    label: String,
+}
+
+#[derive(Clone)]
+struct RelSpec {
+    from_name: String,
+    from_col: String,
+    to_name: String,
+    to_col: String,
+    from_card: String,
+    to_card: String,
+    label: String,
+    line: usize,
+}
+
+#[derive(Clone)]
+struct Schema {
+    tables: Vec<Table>,
+    specs: Vec<RelSpec>,
+    rels: Vec<Rel>,
+    warnings: Vec<String>,
+    format: String,
+}
+
+impl Schema {
+    fn new(format: &str) -> Schema {
+        Schema {
+            tables: Vec::new(),
+            specs: Vec::new(),
+            rels: Vec::new(),
+            warnings: Vec::new(),
+            format: format.to_string(),
+        }
+    }
+    fn warn(&mut self, msg: String) {
+        if !self.warnings.contains(&msg) {
+            self.warnings.push(msg);
+        }
+    }
+    fn find_table(&self, name: &str) -> i64 {
+        let want = lower(name);
+        let want_short = short_name(&want);
+        for (i, t) in self.tables.iter().enumerate() {
+            if lower(&t.name) == want || lower(&t.alias) == want {
+                return i as i64;
+            }
+        }
+        for (i, t) in self.tables.iter().enumerate() {
+            if short_name(&lower(&t.name)) == want_short
+                || short_name(&lower(&t.alias)) == want_short
+            {
+                return i as i64;
+            }
+        }
+        -1
+    }
+    fn ensure_table(&mut self, name: &str) -> i64 {
+        let i = self.find_table(name);
+        if i >= 0 {
+            return i;
+        }
+        self.tables.push(Table {
+            name: name.to_string(),
+            alias: String::new(),
+            note: String::new(),
+            group: String::new(),
+            cols: Vec::new(),
+        });
+        (self.tables.len() - 1) as i64
+    }
+}
+
+struct PErr {
+    line: usize,
+    col: usize,
+    msg: String,
+}
+fn err(line: usize, col: usize, msg: String) -> PErr {
+    PErr { line, col, msg }
+}
+
+// ---------- text helpers ----------
+
+fn esc(s: &str) -> String {
+    let mut o = String::new();
+    for c in s.chars() {
+        match c {
+            '&' => o.push_str("&amp;"),
+            '<' => o.push_str("&lt;"),
+            '>' => o.push_str("&gt;"),
+            '"' => o.push_str("&quot;"),
+            _ => o.push(c),
+        }
+    }
+    o
+}
+
+fn json_esc(s: &str) -> String {
+    let mut o = String::new();
+    for c in s.chars() {
+        match c {
+            '"' => o.push_str("\\\""),
+            '\\' => o.push_str("\\\\"),
+            '\n' => o.push_str("\\n"),
+            '\r' => o.push_str("\\r"),
+            '\t' => o.push_str("\\t"),
+            c if (c as u32) < 0x20 => o.push_str(&format!("\\u{:04x}", c as u32)),
+            _ => o.push(c),
+        }
+    }
+    o
+}
+
+fn fmt(x: f64) -> String {
+    let r = (x * 10.0).round() / 10.0;
+    if r == r.trunc() {
+        format!("{}", r as i64)
+    } else {
+        format!("{:.1}", r)
+    }
+}
+
+fn lower(s: &str) -> String {
+    s.to_lowercase()
+}
+
+fn short_name(name: &str) -> String {
+    match name.rfind('.') {
+        Some(p) => name[p + 1..].to_string(),
+        None => name.to_string(),
+    }
+}
+
+/// Rough advance width of one char at font size 1.0 (sister-project metric).
+fn char_w(c: char) -> f64 {
+    let u = c as u32;
+    if u < 0x20 {
+        return 0.0;
+    }
+    if (0x300..=0x36f).contains(&u)
+        || u == 0x9bc
+        || (0x9be..=0x9c4).contains(&u)
+        || (0x9c7..=0x9c8).contains(&u)
+        || (0x9cb..=0x9cd).contains(&u)
+        || u == 0x9d7
+        || (0x200b..=0x200f).contains(&u)
+        || u == 0xfe0f
+    {
+        return 0.0;
+    }
+    match c {
+        ' ' => 0.30,
+        'i' | 'l' | 'j' | '|' | '!' | '.' | ',' | ':' | ';' | '\'' | 'f' | 't' | 'r' | '('
+        | ')' | '[' | ']' => 0.34,
+        'm' | 'w' | 'M' | 'W' => 0.86,
+        'A'..='Z' => 0.68,
+        '0'..='9' => 0.56,
+        '_' => 0.56,
+        _ => {
+            if (0x980..=0x9ff).contains(&u) {
+                0.66
+            } else if (0x4e00..=0x9fff).contains(&u)
+                || (0x3040..=0x30ff).contains(&u)
+                || (0xac00..=0xd7af).contains(&u)
+            {
+                1.0
+            } else if u >= 0x1f300 {
+                1.0
+            } else {
+                0.56
+            }
+        }
+    }
+}
+
+fn text_w(s: &str, fs: f64) -> f64 {
+    s.chars().map(char_w).sum::<f64>() * fs
+}
+
+/// Truncate to a pixel budget with an ellipsis; full text stays in <title>.
+fn trunc_w(s: &str, fs: f64, budget: f64) -> String {
+    if text_w(s, fs) <= budget {
+        return s.to_string();
+    }
+    let mut o = String::new();
+    let mut w = 0.0;
+    for c in s.chars() {
+        let cw = char_w(c) * fs;
+        if w + cw + text_w("…", fs) > budget {
+            break;
+        }
+        o.push(c);
+        w += cw;
+    }
+    o.push('…');
+    o
+}
+
+/// Glob match with '*' and '?' (case-insensitive), iterative.
+fn glob_match(pat: &str, s: &str) -> bool {
+    let p: Vec<char> = lower(pat).chars().collect();
+    let t: Vec<char> = lower(s).chars().collect();
+    let (mut pi, mut ti) = (0usize, 0usize);
+    let (mut star, mut mark) = (-1i64, 0usize);
+    while ti < t.len() {
+        if pi < p.len() && (p[pi] == '?' || p[pi] == t[ti]) {
+            pi += 1;
+            ti += 1;
+        } else if pi < p.len() && p[pi] == '*' {
+            star = pi as i64;
+            mark = ti;
+            pi += 1;
+        } else if star >= 0 {
+            pi = (star + 1) as usize;
+            mark += 1;
+            ti = mark;
+        } else {
+            return false;
+        }
+    }
+    while pi < p.len() && p[pi] == '*' {
+        pi += 1;
+    }
+    pi == p.len()
+}
+
+fn name_matches(pats: &Vec<String>, name: &str) -> bool {
+    for p in pats {
+        if glob_match(p, name) || glob_match(p, &short_name(name)) {
+            return true;
+        }
+    }
+    false
+}
+
+// ---------- tokenizer ----------
+
+#[derive(Clone)]
+struct Tok {
+    text: String,
+    kind: String, // ident | qident | string | number | sym
+    line: usize,
+    col: usize,
+}
+
+fn is_ident_start(c: char) -> bool {
+    c.is_alphabetic() || c == '_' || (c as u32) >= 0x80
+}
+fn is_ident_char(c: char) -> bool {
+    c.is_alphanumeric() || c == '_' || c == '$' || (c as u32) >= 0x80
+}
+
+/// Tokenize any of the three input languages. Comments for all three
+/// (--, #, //, /* */) are skipped; line/col are tracked for diagnostics.
+fn tokenize(src: &str, bracket_qident: bool) -> Vec<Tok> {
+    let ch: Vec<char> = src.chars().collect();
+    let n = ch.len();
+    let mut toks: Vec<Tok> = Vec::new();
+    let (mut i, mut line, mut col) = (0usize, 1usize, 1usize);
+    while i < n {
+        let c = ch[i];
+        if c == '\n' {
+            i += 1;
+            line += 1;
+            col = 1;
+            continue;
+        }
+        if c == ' ' || c == '\t' || c == '\r' || (c as u32) == 0xfeff {
+            i += 1;
+            col += 1;
+            continue;
+        }
+        // comments
+        // '#' starts a MySQL comment, but a DBML headercolor (#rgb) is a value
+        let hash_color = c == '#'
+            && i + 3 < n
+            && ch[i + 1].is_ascii_hexdigit()
+            && ch[i + 2].is_ascii_hexdigit()
+            && ch[i + 3].is_ascii_hexdigit()
+            && (i + 4 >= n || [']', ',', '}', ' ', '\t'].contains(&ch[i + 4])
+                || (ch[i + 4].is_ascii_hexdigit()
+                    && i + 6 < n
+                    && ch[i + 5].is_ascii_hexdigit()
+                    && ch[i + 6].is_ascii_hexdigit()));
+        if hash_color {
+            let (tl, tc) = (line, col);
+            let mut s = String::new();
+            while i < n && (ch[i] == '#' || ch[i].is_ascii_hexdigit()) {
+                s.push(ch[i]);
+                i += 1;
+                col += 1;
+            }
+            toks.push(Tok { text: s, kind: "ident".to_string(), line: tl, col: tc });
+            continue;
+        }
+        if (c == '-' && i + 1 < n && ch[i + 1] == '-')
+            || (c == '/' && i + 1 < n && ch[i + 1] == '/')
+            || c == '#'
+        {
+            while i < n && ch[i] != '\n' {
+                i += 1;
+                col += 1;
+            }
+            continue;
+        }
+        if c == '/' && i + 1 < n && ch[i + 1] == '*' {
+            i += 2;
+            col += 2;
+            while i < n && !(ch[i] == '*' && i + 1 < n && ch[i + 1] == '/') {
+                if ch[i] == '\n' {
+                    line += 1;
+                    col = 1;
+                    i += 1;
+                } else {
+                    i += 1;
+                    col += 1;
+                }
+            }
+            if i < n {
+                i += 2;
+                col += 2;
+            }
+            continue;
+        }
+        let (tl, tc) = (line, col);
+        // quoted identifiers / strings
+        if c == '"' || c == '`' || c == '\'' || (c == '[' && bracket_qident && !(i + 1 < n && ch[i + 1] == ']')) {
+            let close = if c == '[' { ']' } else { c };
+            let kind = if c == '\'' { "string" } else { "qident" };
+            i += 1;
+            col += 1;
+            let mut s = String::new();
+            while i < n && ch[i] != close {
+                if ch[i] == '\\' && i + 1 < n && c != '[' {
+                    s.push(ch[i + 1]);
+                    i += 2;
+                    col += 2;
+                    continue;
+                }
+                if ch[i] == close && c == '\'' {
+                    break;
+                }
+                if ch[i] == '\n' {
+                    line += 1;
+                    col = 1;
+                    s.push('\n');
+                    i += 1;
+                    continue;
+                }
+                s.push(ch[i]);
+                i += 1;
+                col += 1;
+            }
+            // SQL '' escape inside single-quoted strings
+            if c == '\'' {
+                while i + 1 < n && ch[i] == '\'' && ch[i + 1] == '\'' {
+                    s.push('\'');
+                    i += 2;
+                    col += 2;
+                    while i < n && ch[i] != '\'' {
+                        if ch[i] == '\n' {
+                            line += 1;
+                            col = 1;
+                        } else {
+                            col += 1;
+                        }
+                        s.push(ch[i]);
+                        i += 1;
+                    }
+                }
+            }
+            if i < n {
+                i += 1; // closing quote
+                col += 1;
+            }
+            toks.push(Tok { text: s, kind: kind.to_string(), line: tl, col: tc });
+            continue;
+        }
+        if is_ident_start(c) {
+            let mut s = String::new();
+            while i < n && is_ident_char(ch[i]) {
+                s.push(ch[i]);
+                i += 1;
+                col += 1;
+            }
+            toks.push(Tok { text: s, kind: "ident".to_string(), line: tl, col: tc });
+            continue;
+        }
+        if c.is_ascii_digit() {
+            let mut s = String::new();
+            while i < n && (ch[i].is_ascii_digit() || ch[i] == '.') {
+                s.push(ch[i]);
+                i += 1;
+                col += 1;
+            }
+            toks.push(Tok { text: s, kind: "number".to_string(), line: tl, col: tc });
+            continue;
+        }
+        // multi-char symbols
+        let two: String = if i + 1 < n {
+            let mut s = String::new();
+            s.push(ch[i]);
+            s.push(ch[i + 1]);
+            s
+        } else {
+            String::new()
+        };
+        if ["<>", "<=", ">=", "@@", "::", ":=", "->", "!=", "||"].contains(&two.as_str()) {
+            toks.push(Tok { text: two, kind: "sym".to_string(), line: tl, col: tc });
+            i += 2;
+            col += 2;
+            continue;
+        }
+        let mut s = String::new();
+        s.push(c);
+        toks.push(Tok { text: s, kind: "sym".to_string(), line: tl, col: tc });
+        i += 1;
+        col += 1;
+    }
+    toks
+}
+
+fn tok_is(t: &Tok, word: &str) -> bool {
+    t.kind == "ident" && lower(&t.text) == word
+}
+fn tok_sym(t: &Tok, sym: &str) -> bool {
+    t.kind == "sym" && t.text == sym
+}
+fn is_name_tok(t: &Tok) -> bool {
+    t.kind == "ident" || t.kind == "qident"
+}
+
+/// Read a possibly schema-qualified name at toks[i]; returns (name, next).
+fn read_qname(toks: &Vec<Tok>, mut i: usize) -> (String, usize) {
+    let mut name = String::new();
+    while i < toks.len() && is_name_tok(&toks[i]) {
+        if !name.is_empty() {
+            name.push('.');
+        }
+        name.push_str(&toks[i].text);
+        i += 1;
+        if i < toks.len() && tok_sym(&toks[i], ".") && i + 1 < toks.len() && is_name_tok(&toks[i + 1])
+        {
+            i += 1;
+            continue;
+        }
+        break;
+    }
+    (name, i)
+}
+
+/// Index of the matching close token for the opener at toks[i], or -1.
+fn match_bracket(toks: &Vec<Tok>, i: usize, open: &str, close: &str) -> i64 {
+    let mut depth = 0i64;
+    let mut j = i;
+    while j < toks.len() {
+        if tok_sym(&toks[j], open) {
+            depth += 1;
+        } else if tok_sym(&toks[j], close) {
+            depth -= 1;
+            if depth == 0 {
+                return j as i64;
+            }
+        }
+        j += 1;
+    }
+    -1
+}
+
+/// Split a token slice on top-level commas.
+fn split_commas(toks: &Vec<Tok>) -> Vec<Vec<Tok>> {
+    let mut parts: Vec<Vec<Tok>> = Vec::new();
+    let mut cur: Vec<Tok> = Vec::new();
+    let mut depth = 0i64;
+    for t in toks {
+        if tok_sym(t, "(") || tok_sym(t, "[") || tok_sym(t, "{") {
+            depth += 1;
+        } else if tok_sym(t, ")") || tok_sym(t, "]") || tok_sym(t, "}") {
+            depth -= 1;
+        }
+        if depth == 0 && tok_sym(t, ",") {
+            parts.push(cur.clone());
+            cur = Vec::new();
+        } else {
+            cur.push(t.clone());
+        }
+    }
+    if !cur.is_empty() {
+        parts.push(cur);
+    }
+    parts
+}
+
+/// Names inside a parenthesised list starting at toks[i] == "(".
+fn paren_names(toks: &Vec<Tok>, i: usize) -> (Vec<String>, usize) {
+    let mut names: Vec<String> = Vec::new();
+    if i >= toks.len() || !tok_sym(&toks[i], "(") {
+        return (names, i);
+    }
+    let close = match_bracket(toks, i, "(", ")");
+    let end = if close < 0 { toks.len() } else { close as usize };
+    let inner: Vec<Tok> = toks[i + 1..end].to_vec();
+    for part in split_commas(&inner) {
+        if !part.is_empty() && is_name_tok(&part[0]) {
+            names.push(part[0].text.clone());
+        }
+    }
+    (names, if close < 0 { toks.len() } else { end + 1 })
+}
+
+/// Join type tokens back into readable text: varchar(255), numeric(10, 2),
+/// text[], double precision, timestamp with time zone.
+fn join_type(toks: &Vec<Tok>) -> String {
+    let mut o = String::new();
+    for t in toks {
+        let txt = if t.kind == "string" {
+            format!("'{}'", t.text)
+        } else {
+            t.text.clone()
+        };
+        if o.is_empty() {
+            o.push_str(&txt);
+        } else if ["(", ")", "[", "]", ",", "::"].contains(&txt.as_str())
+            || o.ends_with('(')
+            || o.ends_with('[')
+        {
+            if txt == "," {
+                o.push_str(", ");
+            } else {
+                o.push_str(&txt);
+            }
+        } else {
+            o.push(' ');
+            o.push_str(&txt);
+        }
+    }
+    o.trim().to_string()
+}
+
+fn find_word(toks: &Vec<Tok>, word: &str) -> i64 {
+    for (i, t) in toks.iter().enumerate() {
+        if tok_is(t, word) {
+            return i as i64;
+        }
+    }
+    -1
+}
+fn has_word(toks: &Vec<Tok>, word: &str) -> bool {
+    find_word(toks, word) >= 0
+}
+fn has_phrase(toks: &Vec<Tok>, a: &str, b: &str) -> bool {
+    for i in 0..toks.len() {
+        if tok_is(&toks[i], a) && i + 1 < toks.len() && tok_is(&toks[i + 1], b) {
+            return true;
+        }
+    }
+    false
+}
+
+fn add_column(t: &mut Table, col: Column) -> i64 {
+    for (i, c) in t.cols.iter().enumerate() {
+        if lower(&c.name) == lower(&col.name) {
+            return i as i64;
+        }
+    }
+    t.cols.push(col);
+    (t.cols.len() - 1) as i64
+}
+
+fn mark_col(t: &mut Table, name: &str, what: &str) {
+    for c in t.cols.iter_mut() {
+        if lower(&c.name) == lower(name) {
+            match what {
+                "pk" => {
+                    c.pk = true;
+                    c.not_null = true;
+                }
+                "uk" => c.uk = true,
+                "fk" => c.fk = true,
+                _ => {}
+            }
+        }
+    }
+}
+
+// ---------- SQL DDL parser ----------
+
+const SQL_TYPE_STOP: &[&str] = &[
+    "primary", "references", "unique", "not", "null", "default", "check", "constraint",
+    "collate", "comment", "generated", "on", "autoincrement", "auto_increment",
+];
+
+fn sql_fk_spec(
+    sch: &mut Schema,
+    from_table: &str,
+    from_cols: &Vec<String>,
+    part: &Vec<Tok>,
+    line: usize,
+) {
+    // part contains: ... REFERENCES tbl [(cols)] ...
+    let r = find_word(part, "references");
+    if r < 0 {
+        return;
+    }
+    let (to_name, mut next) = read_qname(part, (r + 1) as usize);
+    if to_name.is_empty() {
+        return;
+    }
+    let mut to_cols: Vec<String> = Vec::new();
+    if next < part.len() && tok_sym(&part[next], "(") {
+        let (names, n2) = paren_names(part, next);
+        to_cols = names;
+        next = n2;
+    }
+    let _ = next;
+    for (k, fc) in from_cols.iter().enumerate() {
+        let tc = if k < to_cols.len() {
+            to_cols[k].clone()
+        } else if !to_cols.is_empty() {
+            to_cols[0].clone()
+        } else {
+            "id".to_string()
+        };
+        sch.specs.push(RelSpec {
+            from_name: from_table.to_string(),
+            from_col: fc.clone(),
+            to_name: to_name.clone(),
+            to_col: tc,
+            from_card: "many".to_string(),
+            to_card: "one".to_string(),
+            label: fc.clone(),
+            line,
+        });
+    }
+}
+
+fn sql_column(sch: &mut Schema, table_name: &str, ti: usize, part: &Vec<Tok>) {
+    if part.is_empty() || !is_name_tok(&part[0]) {
+        return;
+    }
+    let col_name = part[0].text.clone();
+    // type = tokens until a constraint keyword at depth 0
+    let mut type_toks: Vec<Tok> = Vec::new();
+    let mut depth = 0i64;
+    let mut i = 1usize;
+    while i < part.len() {
+        let t = &part[i];
+        if tok_sym(t, "(") || tok_sym(t, "[") {
+            depth += 1;
+        } else if tok_sym(t, ")") || tok_sym(t, "]") {
+            depth -= 1;
+        }
+        if depth == 0 && t.kind == "ident" && SQL_TYPE_STOP.contains(&lower(&t.text).as_str()) {
+            break;
+        }
+        // SERIAL-style / unsigned etc. stay part of the type
+        type_toks.push(t.clone());
+        i += 1;
+    }
+    let mut typ = join_type(&type_toks);
+    if typ.is_empty() {
+        typ = "—".to_string();
+    }
+    let col = Column {
+        name: col_name.clone(),
+        typ,
+        pk: has_phrase(part, "primary", "key"),
+        fk: has_word(part, "references"),
+        uk: has_word(part, "unique"),
+        not_null: has_phrase(part, "not", "null") || has_phrase(part, "primary", "key"),
+        note: String::new(),
+    };
+    add_column(&mut sch.tables[ti], col);
+    if has_word(part, "references") {
+        sql_fk_spec(sch, table_name, &vec![col_name], part, part[0].line);
+    }
+}
+
+fn sql_table_body(sch: &mut Schema, table_name: &str, ti: usize, body: &Vec<Tok>) {
+    for part in split_commas(body) {
+        if part.is_empty() {
+            continue;
+        }
+        let first = lower(&part[0].text);
+        let is_constraint = first == "constraint";
+        // effective keyword position (skip CONSTRAINT name)
+        let kw = if is_constraint && part.len() > 2 { 2 } else { 0 };
+        let kw_word = if kw < part.len() { lower(&part[kw].text) } else { String::new() };
+        if kw_word == "primary" {
+            let p = find_word(&part, "key");
+            if p >= 0 && (p as usize) + 1 < part.len() {
+                let (names, _) = paren_names(&part, (p + 1) as usize);
+                for n in &names {
+                    mark_col(&mut sch.tables[ti], n, "pk");
+                }
+            }
+        } else if kw_word == "unique" {
+            // UNIQUE [KEY|INDEX] [name] (cols)
+            let mut j = kw + 1;
+            while j < part.len() && !tok_sym(&part[j], "(") {
+                j += 1;
+            }
+            if j < part.len() {
+                let (names, _) = paren_names(&part, j);
+                for n in &names {
+                    mark_col(&mut sch.tables[ti], n, "uk");
+                }
+            }
+        } else if kw_word == "foreign" {
+            let p = find_word(&part, "key");
+            if p >= 0 && (p as usize) + 1 < part.len() {
+                let (names, _) = paren_names(&part, (p + 1) as usize);
+                for n in &names {
+                    mark_col(&mut sch.tables[ti], n, "fk");
+                }
+                sql_fk_spec(sch, table_name, &names, &part, part[0].line);
+            }
+        } else if ["key", "index", "check", "exclude", "like", "fulltext", "spatial"]
+            .contains(&kw_word.as_str())
+        {
+            // index / check definitions: not part of the ER model
+            continue;
+        } else if is_name_tok(&part[0]) {
+            sql_column(sch, table_name, ti, &part);
+        }
+    }
+}
+
+fn parse_sql(src: &str) -> Result<Schema, PErr> {
+    let toks = tokenize(src, true);
+    let mut sch = Schema::new("sql");
+    // split into statements on ';' (paren depth does not matter for DDL)
+    let mut stmts: Vec<Vec<Tok>> = Vec::new();
+    let mut cur: Vec<Tok> = Vec::new();
+    for t in &toks {
+        if tok_sym(t, ";") {
+            if !cur.is_empty() {
+                stmts.push(cur.clone());
+                cur = Vec::new();
+            }
+        } else {
+            cur.push(t.clone());
+        }
+    }
+    if !cur.is_empty() {
+        stmts.push(cur);
+    }
+    let mut saw_create = false;
+    for stmt in &stmts {
+        if stmt.is_empty() {
+            continue;
+        }
+        let w0 = lower(&stmt[0].text);
+        let w1 = if stmt.len() > 1 { lower(&stmt[1].text) } else { String::new() };
+        if w0 == "create" && (w1 == "table" || (w1 == "temp" || w1 == "temporary" || w1 == "unlogged")) {
+            saw_create = true;
+            let mut i = 1usize;
+            while i < stmt.len()
+                && ["temp", "temporary", "unlogged", "table"].contains(&lower(&stmt[i].text).as_str())
+            {
+                i += 1;
+            }
+            if has_phrase(&stmt[i.min(stmt.len())..].to_vec(), "if", "not") {
+                while i < stmt.len() && !tok_is(&stmt[i], "exists") {
+                    i += 1;
+                }
+                i += 1; // past EXISTS
+            }
+            let (name, next) = read_qname(stmt, i);
+            if name.is_empty() {
+                return Err(err(
+                    stmt[0].line,
+                    stmt[0].col,
+                    "CREATE TABLE without a table name".to_string(),
+                ));
+            }
+            // body parens (absent for CREATE TABLE ... AS SELECT)
+            let mut open = -1i64;
+            for j in next..stmt.len() {
+                if tok_sym(&stmt[j], "(") {
+                    open = j as i64;
+                    break;
+                }
+                if tok_is(&stmt[j], "as") {
+                    break;
+                }
+            }
+            let ti = sch.ensure_table(&name) as usize;
+            if open >= 0 {
+                let close = match_bracket(stmt, open as usize, "(", ")");
+                if close < 0 {
+                    return Err(err(
+                        stmt[open as usize].line,
+                        stmt[open as usize].col,
+                        format!("unclosed '(' in CREATE TABLE {}", name),
+                    ));
+                }
+                let body: Vec<Tok> = stmt[(open as usize) + 1..close as usize].to_vec();
+                sql_table_body(&mut sch, &name, ti, &body);
+            } else {
+                sch.warn(format!(
+                    "warning: CREATE TABLE {} has no column list (AS SELECT?); shown empty",
+                    name
+                ));
+            }
+        } else if w0 == "alter" && w1 == "table" {
+            let mut i = 2usize;
+            if i < stmt.len() && tok_is(&stmt[i], "if") {
+                while i < stmt.len() && !tok_is(&stmt[i], "exists") {
+                    i += 1;
+                }
+                i += 1;
+            }
+            if i < stmt.len() && tok_is(&stmt[i], "only") {
+                i += 1;
+            }
+            let (name, _) = read_qname(stmt, i);
+            if name.is_empty() {
+                continue;
+            }
+            let ti = sch.ensure_table(&name) as usize;
+            // every FOREIGN KEY ... REFERENCES in the statement
+            let mut j = 0usize;
+            while j < stmt.len() {
+                if tok_is(&stmt[j], "foreign")
+                    && j + 1 < stmt.len()
+                    && tok_is(&stmt[j + 1], "key")
+                    && j + 2 < stmt.len()
+                    && tok_sym(&stmt[j + 2], "(")
+                {
+                    let (names, after) = paren_names(stmt, j + 2);
+                    for n in &names {
+                        mark_col(&mut sch.tables[ti], n, "fk");
+                    }
+                    let tail: Vec<Tok> = stmt[after..].to_vec();
+                    sql_fk_spec(&mut sch, &name, &names, &tail, stmt[j].line);
+                    j = after;
+                } else if tok_is(&stmt[j], "primary")
+                    && j + 2 < stmt.len()
+                    && tok_is(&stmt[j + 1], "key")
+                    && tok_sym(&stmt[j + 2], "(")
+                {
+                    let (names, after) = paren_names(stmt, j + 2);
+                    for n in &names {
+                        mark_col(&mut sch.tables[ti], n, "pk");
+                    }
+                    j = after;
+                } else if tok_is(&stmt[j], "add")
+                    && j + 1 < stmt.len()
+                    && (tok_is(&stmt[j + 1], "column") || is_name_tok(&stmt[j + 1]))
+                    && !tok_is(&stmt[j + 1], "constraint")
+                    && !tok_is(&stmt[j + 1], "foreign")
+                    && !tok_is(&stmt[j + 1], "primary")
+                    && !tok_is(&stmt[j + 1], "unique")
+                {
+                    let start = if tok_is(&stmt[j + 1], "column") { j + 2 } else { j + 1 };
+                    let start = if start < stmt.len() && tok_is(&stmt[start], "if") {
+                        let mut k = start;
+                        while k < stmt.len() && !tok_is(&stmt[k], "exists") {
+                            k += 1;
+                        }
+                        k + 1
+                    } else {
+                        start
+                    };
+                    if start < stmt.len() && is_name_tok(&stmt[start]) {
+                        let part: Vec<Tok> = stmt[start..].to_vec();
+                        sql_column(&mut sch, &name, ti, &part);
+                    }
+                    j += 1;
+                } else {
+                    j += 1;
+                }
+            }
+        } else if w0 == "comment" && w1 == "on" {
+            // COMMENT ON TABLE t IS 'x' / COLUMN t.c IS 'x'
+            let mut i = 2usize;
+            let kind = if i < stmt.len() { lower(&stmt[i].text) } else { String::new() };
+            i += 1;
+            let (name, next) = read_qname(stmt, i);
+            let mut note = String::new();
+            for t in &stmt[next..] {
+                if t.kind == "string" {
+                    note = t.text.clone();
+                }
+            }
+            if kind == "table" {
+                let ti = sch.find_table(&name);
+                if ti >= 0 {
+                    sch.tables[ti as usize].note = note;
+                }
+            } else if kind == "column" {
+                let parts: Vec<&str> = name.rsplitn(2, '.').collect();
+                if parts.len() == 2 {
+                    let ti = sch.find_table(parts[1]);
+                    if ti >= 0 {
+                        for c in sch.tables[ti as usize].cols.iter_mut() {
+                            if lower(&c.name) == lower(parts[0]) {
+                                c.note = note.clone();
+                            }
+                        }
+                    }
+                }
+            }
+        } else {
+            // CREATE INDEX / TRIGGER / FUNCTION / INSERT / ... : ignored
+            continue;
+        }
+    }
+    if sch.tables.is_empty() {
+        let (l, c) = if toks.is_empty() {
+            (1, 1)
+        } else {
+            (toks[0].line, toks[0].col)
+        };
+        let msg = if saw_create {
+            "no tables could be parsed".to_string()
+        } else {
+            "no CREATE TABLE found (is this SQL DDL? try --from dbml or --from prisma)"
+                .to_string()
+        };
+        return Err(err(l, c, msg));
+    }
+    Ok(sch)
+}
+
+// ---------- DBML parser ----------
+
+/// Parse a DBML ref expression: a.col <op> b.col [settings]
+fn dbml_ref(sch: &mut Schema, toks: &Vec<Tok>, label: &str) {
+    // find operator token
+    let mut op = -1i64;
+    let mut op_text = String::new();
+    for (i, t) in toks.iter().enumerate() {
+        if t.kind == "sym" && ["<", ">", "-", "<>"].contains(&t.text.as_str()) {
+            op = i as i64;
+            op_text = t.text.clone();
+            break;
+        }
+    }
+    if op < 0 {
+        return;
+    }
+    let left: Vec<Tok> = toks[..op as usize].to_vec();
+    let right: Vec<Tok> = toks[(op as usize) + 1..].to_vec();
+    let (lname, lnext) = read_qname(&left, 0);
+    let (rname, _) = read_qname(&right, 0);
+    let _ = lnext;
+    // lname is table.column (column may itself be quoted)
+    let (lt, lc) = split_table_col(&lname);
+    let (rt, rc) = split_table_col(&rname);
+    if lt.is_empty() || rt.is_empty() {
+        return;
+    }
+    let (from_card, to_card) = match op_text.as_str() {
+        "<" => ("one", "many"),   // users.id < posts.user_id
+        ">" => ("many", "one"),   // posts.user_id > users.id
+        "<>" => ("many", "many"),
+        _ => ("one", "one"), // '-'
+    };
+    let line = if toks.is_empty() { 1 } else { toks[0].line };
+    sch.specs.push(RelSpec {
+        from_name: lt,
+        from_col: lc.clone(),
+        to_name: rt,
+        to_col: rc,
+        from_card: from_card.to_string(),
+        to_card: to_card.to_string(),
+        label: if label.is_empty() { lc } else { label.to_string() },
+        line,
+    });
+}
+
+fn split_table_col(qname: &str) -> (String, String) {
+    match qname.rfind('.') {
+        Some(p) => (qname[..p].to_string(), qname[p + 1..].to_string()),
+        None => (qname.to_string(), String::new()),
+    }
+}
+
+/// Settings inside [ ... ]: returns the tokens between brackets.
+fn bracket_inner(toks: &Vec<Tok>) -> Vec<Tok> {
+    for (i, t) in toks.iter().enumerate() {
+        if tok_sym(t, "[") {
+            let close = match_bracket(toks, i, "[", "]");
+            let end = if close < 0 { toks.len() } else { close as usize };
+            return toks[i + 1..end].to_vec();
+        }
+    }
+    Vec::new()
+}
+
+fn setting_string(settings: &Vec<Tok>, key: &str) -> String {
+    for (i, t) in settings.iter().enumerate() {
+        if tok_is(t, key) {
+            for u in &settings[i + 1..] {
+                if u.kind == "string" || u.kind == "qident" {
+                    return u.text.clone();
+                }
+                if tok_sym(u, ",") {
+                    break;
+                }
+            }
+        }
+    }
+    String::new()
+}
+
+fn parse_dbml(src: &str) -> Result<Schema, PErr> {
+    let toks = tokenize(src, false);
+    let mut sch = Schema::new("dbml");
+    let mut i = 0usize;
+    while i < toks.len() {
+        let t = toks[i].clone();
+        if t.kind != "ident" {
+            i += 1;
+            continue;
+        }
+        let kw = lower(&t.text);
+        if kw == "table" {
+            let (name, mut next) = read_qname(&toks, i + 1);
+            if name.is_empty() {
+                return Err(err(t.line, t.col, "Table without a name".to_string()));
+            }
+            // optional: as alias
+            let mut alias = String::new();
+            if next < toks.len() && tok_is(&toks[next], "as") {
+                let (a, n2) = read_qname(&toks, next + 1);
+                alias = a;
+                next = n2;
+            }
+            // optional [settings] (note: '...')
+            let mut note = String::new();
+            if next < toks.len() && tok_sym(&toks[next], "[") {
+                let close = match_bracket(&toks, next, "[", "]");
+                let end = if close < 0 { toks.len() } else { close as usize };
+                let settings: Vec<Tok> = toks[next + 1..end].to_vec();
+                note = setting_string(&settings, "note");
+                next = if close < 0 { toks.len() } else { end + 1 };
+            }
+            if next >= toks.len() || !tok_sym(&toks[next], "{") {
+                return Err(err(
+                    t.line,
+                    t.col,
+                    format!("Table {} is missing its '{{' body", name),
+                ));
+            }
+            let close = match_bracket(&toks, next, "{", "}");
+            if close < 0 {
+                return Err(err(
+                    t.line,
+                    t.col,
+                    format!("unclosed '{{' in Table {}", name),
+                ));
+            }
+            let ti = sch.ensure_table(&name) as usize;
+            sch.tables[ti].alias = alias;
+            if !note.is_empty() {
+                sch.tables[ti].note = note;
+            }
+            let body: Vec<Tok> = toks[next + 1..close as usize].to_vec();
+            dbml_table_body(&mut sch, &name, ti, &body);
+            i = (close as usize) + 1;
+        } else if kw == "ref" {
+            // Ref: a.col < b.col | Ref name: ... | Ref name { a.col < b.col }
+            let mut next = i + 1;
+            let mut label = String::new();
+            if next < toks.len() && is_name_tok(&toks[next]) && !tok_sym(&toks[next], ":") {
+                label = toks[next].text.clone();
+                next += 1;
+            }
+            if next < toks.len() && tok_sym(&toks[next], "{") {
+                let close = match_bracket(&toks, next, "{", "}");
+                let end = if close < 0 { toks.len() } else { close as usize };
+                let inner: Vec<Tok> = toks[next + 1..end].to_vec();
+                dbml_ref(&mut sch, &inner, &label);
+                i = if close < 0 { toks.len() } else { end + 1 };
+            } else {
+                if next < toks.len() && tok_sym(&toks[next], ":") {
+                    next += 1;
+                }
+                // rest of the line
+                let line = t.line;
+                let mut expr: Vec<Tok> = Vec::new();
+                let mut depth = 0i64;
+                while next < toks.len() && (toks[next].line == line || depth > 0) {
+                    if tok_sym(&toks[next], "[") {
+                        depth += 1;
+                    } else if tok_sym(&toks[next], "]") {
+                        depth -= 1;
+                    }
+                    expr.push(toks[next].clone());
+                    next += 1;
+                }
+                dbml_ref(&mut sch, &expr, &label);
+                i = next;
+            }
+        } else if kw == "tablegroup" {
+            let (gname, mut next) = read_qname(&toks, i + 1);
+            if next < toks.len() && tok_sym(&toks[next], "[") {
+                let close = match_bracket(&toks, next, "[", "]");
+                next = if close < 0 { toks.len() } else { (close as usize) + 1 };
+            }
+            if next < toks.len() && tok_sym(&toks[next], "{") {
+                let close = match_bracket(&toks, next, "{", "}");
+                let end = if close < 0 { toks.len() } else { close as usize };
+                for u in &toks[next + 1..end] {
+                    if is_name_tok(u) && !tok_is(u, "note") {
+                        // member may be defined later; record via pending group
+                        let ti = sch.ensure_table(&u.text) as usize;
+                        sch.tables[ti].group = gname.clone();
+                    }
+                }
+                i = if close < 0 { toks.len() } else { end + 1 };
+            } else {
+                i = next.max(i + 1);
+            }
+        } else if kw == "enum" || kw == "project" || kw == "tablepartial" || kw == "checks"
+            || kw == "note"
+        {
+            if kw == "tablepartial" || kw == "checks" {
+                sch.warn(format!(
+                    "warning: DBML {} block skipped (not part of the ER model)",
+                    t.text
+                ));
+            }
+            // skip name/settings then balanced { ... } if present
+            let mut next = i + 1;
+            while next < toks.len()
+                && !tok_sym(&toks[next], "{")
+                && toks[next].line == t.line
+            {
+                next += 1;
+            }
+            if next < toks.len() && tok_sym(&toks[next], "{") {
+                let close = match_bracket(&toks, next, "{", "}");
+                i = if close < 0 { toks.len() } else { (close as usize) + 1 };
+            } else {
+                i = next.max(i + 1);
+            }
+        } else {
+            i += 1;
+        }
+    }
+    // drop placeholder tables created only by TableGroup with no columns
+    // and no relations pointing at them is handled at resolve time; here
+    // only fail when nothing at all was found.
+    if sch.tables.is_empty() {
+        let (l, c) = if toks.is_empty() {
+            (1, 1)
+        } else {
+            (toks[0].line, toks[0].col)
+        };
+        return Err(err(
+            l,
+            c,
+            "no Table found (is this DBML? try --from sql or --from prisma)".to_string(),
+        ));
+    }
+    Ok(sch)
+}
+
+fn dbml_table_body(sch: &mut Schema, table_name: &str, ti: usize, body: &Vec<Tok>) {
+    let mut i = 0usize;
+    while i < body.len() {
+        let t = body[i].clone();
+        if t.kind == "ident" {
+            let kw = lower(&t.text);
+            if kw == "indexes" || kw == "checks" || kw == "note" {
+                if kw == "checks" {
+                    sch.warn(
+                        "warning: DBML Checks block skipped (not part of the ER model)"
+                            .to_string(),
+                    );
+                }
+                // Note: 'text'  |  indexes { ... }  |  checks { ... }
+                let mut next = i + 1;
+                if kw == "note" {
+                    while next < body.len() && body[next].line == t.line {
+                        if body[next].kind == "string" {
+                            sch.tables[ti].note = body[next].text.clone();
+                        }
+                        next += 1;
+                    }
+                    i = next;
+                    continue;
+                }
+                while next < body.len() && !tok_sym(&body[next], "{") && body[next].line == t.line
+                {
+                    next += 1;
+                }
+                if next < body.len() && tok_sym(&body[next], "{") {
+                    let close = match_bracket(body, next, "{", "}");
+                    i = if close < 0 { body.len() } else { (close as usize) + 1 };
+                } else {
+                    i = next.max(i + 1);
+                }
+                continue;
+            }
+            if kw == "~partial" || t.text.starts_with('~') {
+                sch.warn(
+                    "warning: DBML TablePartial reference skipped (not expanded)".to_string(),
+                );
+                i += 1;
+                continue;
+            }
+        }
+        if t.text.starts_with('~') {
+            sch.warn("warning: DBML TablePartial reference skipped (not expanded)".to_string());
+            // skip rest of line
+            while i < body.len() && body[i].line == t.line {
+                i += 1;
+            }
+            continue;
+        }
+        if !is_name_tok(&t) {
+            i += 1;
+            continue;
+        }
+        // column: name type [settings] — token-wise, so single-line
+        // tables (Table t { id int [pk] name varchar }) parse too.
+        let line = t.line;
+        let mut part: Vec<Tok> = Vec::new();
+        part.push(body[i].clone());
+        i += 1;
+        // type: one name, optional (n) / [], plus multi-word continuations
+        if i < body.len() && is_name_tok(&body[i]) {
+            part.push(body[i].clone());
+            i += 1;
+            while i < body.len()
+                && body[i].kind == "ident"
+                && ["precision", "varying", "with", "without", "time", "zone"]
+                    .contains(&lower(&body[i].text).as_str())
+            {
+                part.push(body[i].clone());
+                i += 1;
+            }
+            if i < body.len() && tok_sym(&body[i], "(") {
+                let close = match_bracket(body, i, "(", ")");
+                let end = if close < 0 { body.len() } else { (close as usize) + 1 };
+                while i < end {
+                    part.push(body[i].clone());
+                    i += 1;
+                }
+            }
+            while i + 1 < body.len() && tok_sym(&body[i], "[") && tok_sym(&body[i + 1], "]") {
+                part.push(body[i].clone());
+                part.push(body[i + 1].clone());
+                i += 2;
+            }
+        }
+        if i < body.len() && tok_sym(&body[i], "[") {
+            let close = match_bracket(body, i, "[", "]");
+            let end = if close < 0 { body.len() } else { (close as usize) + 1 };
+            while i < end {
+                part.push(body[i].clone());
+                i += 1;
+            }
+        }
+        if part.len() < 2 {
+            continue;
+        }
+        let col_name = part[0].text.clone();
+        // type = tokens after name until '[' settings
+        let mut type_toks: Vec<Tok> = Vec::new();
+        for u in &part[1..] {
+            if tok_sym(u, "[") {
+                break;
+            }
+            type_toks.push(u.clone());
+        }
+        let settings = bracket_inner(&part);
+        let pk = has_word(&settings, "pk") || has_phrase(&settings, "primary", "key");
+        let col = Column {
+            name: col_name.clone(),
+            typ: {
+                let ty = join_type(&type_toks);
+                if ty.is_empty() { "—".to_string() } else { ty }
+            },
+            pk,
+            fk: has_word(&settings, "ref"),
+            uk: has_word(&settings, "unique"),
+            not_null: has_phrase(&settings, "not", "null") || pk,
+            note: setting_string(&settings, "note"),
+        };
+        add_column(&mut sch.tables[ti], col);
+        // inline ref: [ref: > other.col]
+        let r = find_word(&settings, "ref");
+        if r >= 0 {
+            let tail: Vec<Tok> = settings[(r as usize) + 1..].to_vec();
+            // build "table.col <op> other.col"
+            let mut expr: Vec<Tok> = vec![
+                Tok { text: table_name.to_string(), kind: "ident".to_string(), line, col: 1 },
+                Tok { text: ".".to_string(), kind: "sym".to_string(), line, col: 1 },
+                Tok { text: col_name.clone(), kind: "ident".to_string(), line, col: 1 },
+            ];
+            for u in &tail {
+                if tok_sym(u, ":") && expr.len() == 3 {
+                    continue;
+                }
+                if tok_sym(u, ",") {
+                    break;
+                }
+                expr.push(u.clone());
+            }
+            dbml_ref(sch, &expr, "");
+        }
+    }
+}
+
+// ---------- Prisma parser ----------
+
+fn parse_prisma(src: &str) -> Result<Schema, PErr> {
+    let toks = tokenize(src, false);
+    let mut sch = Schema::new("prisma");
+    // first pass: model names (relation field types)
+    let mut models: Vec<String> = Vec::new();
+    let mut i = 0usize;
+    while i < toks.len() {
+        if tok_is(&toks[i], "model") && i + 1 < toks.len() && is_name_tok(&toks[i + 1]) {
+            models.push(toks[i + 1].text.clone());
+        }
+        i += 1;
+    }
+    // pending back-relations: (model, field, target model, is_list, optional, label)
+    let mut back: Vec<(String, String, String, bool, bool, String)> = Vec::new();
+    i = 0;
+    while i < toks.len() {
+        let t = toks[i].clone();
+        if tok_is(&t, "model") && i + 1 < toks.len() && is_name_tok(&toks[i + 1]) {
+            let model = toks[i + 1].text.clone();
+            let mut next = i + 2;
+            while next < toks.len() && !tok_sym(&toks[next], "{") && toks[next].line == t.line {
+                next += 1;
+            }
+            if next >= toks.len() || !tok_sym(&toks[next], "{") {
+                return Err(err(t.line, t.col, format!("model {} is missing its '{{' body", model)));
+            }
+            let close = match_bracket(&toks, next, "{", "}");
+            if close < 0 {
+                return Err(err(t.line, t.col, format!("unclosed '{{' in model {}", model)));
+            }
+            let ti = sch.ensure_table(&model) as usize;
+            sch.tables[ti].alias = model.clone();
+            let body: Vec<Tok> = toks[next + 1..close as usize].to_vec();
+            prisma_model_body(&mut sch, &model, ti, &body, &models, &mut back);
+            i = (close as usize) + 1;
+        } else if tok_is(&t, "enum")
+            || tok_is(&t, "datasource")
+            || tok_is(&t, "generator")
+            || tok_is(&t, "type")
+        {
+            let mut next = i + 1;
+            while next < toks.len() && !tok_sym(&toks[next], "{") && toks[next].line == t.line {
+                next += 1;
+            }
+            if next < toks.len() && tok_sym(&toks[next], "{") {
+                let close = match_bracket(&toks, next, "{", "}");
+                i = if close < 0 { toks.len() } else { (close as usize) + 1 };
+            } else {
+                i = next.max(i + 1);
+            }
+        } else {
+            i += 1;
+        }
+    }
+    // back-relations that no @relation(fields:) covered: implicit m-n or 1-n
+    for (model, field, target, is_list, optional, label) in &back {
+        let covered = sch.specs.iter().any(|s| {
+            (lower(&s.from_name) == lower(model) && lower(&s.to_name) == lower(target))
+                || (lower(&s.from_name) == lower(target) && lower(&s.to_name) == lower(model))
+        });
+        if covered {
+            continue;
+        }
+        sch.specs.push(RelSpec {
+            from_name: model.clone(),
+            from_col: field.clone(),
+            to_name: target.clone(),
+            to_col: String::new(),
+            from_card: if *is_list { "many".to_string() } else { "one".to_string() },
+            to_card: if *optional { "one-opt".to_string() } else { "one".to_string() },
+            label: if label.is_empty() { field.clone() } else { label.clone() },
+            line: 1,
+        });
+    }
+    if sch.tables.is_empty() {
+        let (l, c) = if toks.is_empty() {
+            (1, 1)
+        } else {
+            (toks[0].line, toks[0].col)
+        };
+        return Err(err(
+            l,
+            c,
+            "no model found (is this a Prisma schema? try --from sql or --from dbml)"
+                .to_string(),
+        ));
+    }
+    Ok(sch)
+}
+
+fn prisma_model_body(
+    sch: &mut Schema,
+    model: &str,
+    ti: usize,
+    body: &Vec<Tok>,
+    models: &Vec<String>,
+    back: &mut Vec<(String, String, String, bool, bool, String)>,
+) {
+    let mut i = 0usize;
+    while i < body.len() {
+        let line = body[i].line;
+        // one field (or @@block attribute), token-wise so single-line
+        // models parse too: name Type?[] @attr(args) @attr ...
+        let mut part: Vec<Tok> = Vec::new();
+        if tok_sym(&body[i], "@@") {
+            part.push(body[i].clone());
+            i += 1;
+            if i < body.len() {
+                part.push(body[i].clone());
+                i += 1;
+            }
+            if i < body.len() && tok_sym(&body[i], "(") {
+                let close = match_bracket(body, i, "(", ")");
+                let end = if close < 0 { body.len() } else { (close as usize) + 1 };
+                while i < end {
+                    part.push(body[i].clone());
+                    i += 1;
+                }
+            }
+        } else if is_name_tok(&body[i]) {
+            part.push(body[i].clone());
+            i += 1;
+            if i < body.len() && is_name_tok(&body[i]) {
+                part.push(body[i].clone());
+                i += 1;
+            }
+            while i < body.len() && (tok_sym(&body[i], "?") || tok_sym(&body[i], "[")) {
+                if tok_sym(&body[i], "[") {
+                    part.push(body[i].clone());
+                    i += 1;
+                    if i < body.len() && tok_sym(&body[i], "]") {
+                        part.push(body[i].clone());
+                        i += 1;
+                    }
+                } else {
+                    part.push(body[i].clone());
+                    i += 1;
+                }
+            }
+            while i < body.len() && tok_sym(&body[i], "@") {
+                part.push(body[i].clone());
+                i += 1;
+                if i < body.len() {
+                    part.push(body[i].clone());
+                    i += 1;
+                    // dotted attribute names, e.g. @db.VarChar(255)
+                    while i + 1 < body.len() && tok_sym(&body[i], ".") {
+                        part.push(body[i].clone());
+                        part.push(body[i + 1].clone());
+                        i += 2;
+                    }
+                }
+                if i < body.len() && tok_sym(&body[i], "(") {
+                    let close = match_bracket(body, i, "(", ")");
+                    let end = if close < 0 { body.len() } else { (close as usize) + 1 };
+                    while i < end {
+                        part.push(body[i].clone());
+                        i += 1;
+                    }
+                }
+            }
+        } else {
+            i += 1;
+            continue;
+        }
+        if part.is_empty() {
+            continue;
+        }
+        // block attributes @@id / @@unique / @@map / @@index ...
+        if tok_sym(&part[0], "@@") && part.len() > 1 {
+            let attr = lower(&part[1].text);
+            if attr == "id" || attr == "unique" {
+                // names inside ([a, b]) — first bracket list
+                let mut names: Vec<String> = Vec::new();
+                let mut j = 0usize;
+                while j < part.len() {
+                    if tok_sym(&part[j], "[") {
+                        let close = match_bracket(&part, j, "[", "]");
+                        let end = if close < 0 { part.len() } else { close as usize };
+                        for u in &part[j + 1..end] {
+                            if is_name_tok(u) {
+                                names.push(u.text.clone());
+                            }
+                        }
+                        break;
+                    }
+                    j += 1;
+                }
+                for n in &names {
+                    mark_col(&mut sch.tables[ti], n, if attr == "id" { "pk" } else { "uk" });
+                }
+                // remember for fields declared after the attribute
+                for n in &names {
+                    if sch.tables[ti]
+                        .cols
+                        .iter()
+                        .all(|c| lower(&c.name) != lower(n))
+                    {
+                        let mut c = Column {
+                            name: n.clone(),
+                            typ: "—".to_string(),
+                            pk: attr == "id",
+                            fk: false,
+                            uk: attr == "unique",
+                            not_null: attr == "id",
+                            note: String::new(),
+                        };
+                        c.pk = attr == "id";
+                        add_column(&mut sch.tables[ti], c);
+                    }
+                }
+            } else if attr == "map" {
+                for u in &part {
+                    if u.kind == "qident" || u.kind == "string" {
+                        sch.tables[ti].name = u.text.clone();
+                    }
+                }
+            }
+            continue;
+        }
+        if part.len() < 2 || !is_name_tok(&part[0]) || !is_name_tok(&part[1]) {
+            continue;
+        }
+        let field = part[0].text.clone();
+        let base_type = part[1].text.clone();
+        let mut optional = false;
+        let mut is_list = false;
+        let mut j = 2usize;
+        while j < part.len() && (tok_sym(&part[j], "?") || tok_sym(&part[j], "[")) {
+            if tok_sym(&part[j], "?") {
+                optional = true;
+            }
+            if tok_sym(&part[j], "[") {
+                is_list = true;
+            }
+            j += 1;
+        }
+        let is_model = models.iter().any(|m| lower(m) == lower(&base_type));
+        // attributes
+        let mut is_id = false;
+        let mut is_unique = false;
+        let mut map_name = String::new();
+        let mut rel_fields: Vec<String> = Vec::new();
+        let mut rel_refs: Vec<String> = Vec::new();
+        let mut rel_name = String::new();
+        let mut k = 0usize;
+        while k < part.len() {
+            if tok_sym(&part[k], "@") && k + 1 < part.len() {
+                let attr = lower(&part[k + 1].text);
+                if attr == "id" {
+                    is_id = true;
+                } else if attr == "unique" {
+                    is_unique = true;
+                } else if attr == "map" {
+                    for u in &part[k + 2..] {
+                        if u.kind == "qident" || u.kind == "string" {
+                            map_name = u.text.clone();
+                            break;
+                        }
+                    }
+                } else if attr == "relation" {
+                    // @relation("Name", fields: [x], references: [y])
+                    let mut m = k + 2;
+                    while m < part.len() && !tok_sym(&part[m], ")") {
+                        if (part[m].kind == "qident" || part[m].kind == "string")
+                            && rel_name.is_empty()
+                        {
+                            rel_name = part[m].text.clone();
+                        }
+                        if tok_is(&part[m], "fields") || tok_is(&part[m], "references") {
+                            let which = lower(&part[m].text);
+                            let mut n = m + 1;
+                            while n < part.len() && !tok_sym(&part[n], "[") {
+                                n += 1;
+                            }
+                            if n < part.len() {
+                                let close = match_bracket(&part, n, "[", "]");
+                                let end = if close < 0 { part.len() } else { close as usize };
+                                for u in &part[n + 1..end] {
+                                    if is_name_tok(u) {
+                                        if which == "fields" {
+                                            rel_fields.push(u.text.clone());
+                                        } else {
+                                            rel_refs.push(u.text.clone());
+                                        }
+                                    }
+                                }
+                                m = end;
+                            }
+                        }
+                        m += 1;
+                    }
+                }
+            }
+            k += 1;
+        }
+        if is_model {
+            if !rel_fields.is_empty() {
+                for (idx, fc) in rel_fields.iter().enumerate() {
+                    let tc = if idx < rel_refs.len() {
+                        rel_refs[idx].clone()
+                    } else {
+                        "id".to_string()
+                    };
+                    sch.specs.push(RelSpec {
+                        from_name: model.to_string(),
+                        from_col: fc.clone(),
+                        to_name: base_type.clone(),
+                        to_col: tc,
+                        from_card: if is_list { "many".to_string() } else { "one".to_string() },
+                        to_card: "one".to_string(),
+                        label: if rel_name.is_empty() { fc.clone() } else { rel_name.clone() },
+                        line,
+                    });
+                }
+            } else {
+                back.push((
+                    model.to_string(),
+                    field.clone(),
+                    base_type.clone(),
+                    is_list,
+                    optional,
+                    rel_name.clone(),
+                ));
+            }
+            continue;
+        }
+        let display = if map_name.is_empty() { field.clone() } else { map_name };
+        // a placeholder from an earlier @@id/@@unique keeps its badges
+        let mut pk = is_id;
+        let mut uk = is_unique;
+        for c in sch.tables[ti].cols.iter_mut() {
+            if lower(&c.name) == lower(&field) || lower(&c.name) == lower(&display) {
+                pk = pk || c.pk;
+                uk = uk || c.uk;
+                c.name = display.clone();
+                c.typ = if is_list {
+                    format!("{}[]", base_type)
+                } else {
+                    base_type.clone()
+                };
+                c.pk = pk;
+                c.uk = uk;
+                c.not_null = !optional;
+            }
+        }
+        let exists = sch.tables[ti]
+            .cols
+            .iter()
+            .any(|c| lower(&c.name) == lower(&display));
+        if !exists {
+            add_column(
+                &mut sch.tables[ti],
+                Column {
+                    name: display,
+                    typ: if is_list {
+                        format!("{}[]", base_type)
+                    } else {
+                        base_type.clone()
+                    },
+                    pk,
+                    fk: false,
+                    uk,
+                    not_null: !optional,
+                    note: String::new(),
+                },
+            );
+        }
+        // scalar field used by a relation declared earlier on this model:
+        // fk badge is applied at resolve time from the spec.
+        let _ = field;
+    }
+}
+
+// ---------- resolve relations ----------
+
+fn resolve(sch: &mut Schema) {
+    let specs = sch.specs.clone();
+    for spec in &specs {
+        let from = sch.find_table(&spec.from_name);
+        let mut to = sch.find_table(&spec.to_name);
+        if from < 0 {
+            sch.warn(format!(
+                "warning: relation from unknown table {} (line {}) skipped",
+                spec.from_name, spec.line
+            ));
+            continue;
+        }
+        if to < 0 {
+            to = sch.ensure_table(&spec.to_name);
+            sch.warn(format!(
+                "warning: referenced table {} is not defined; shown as a stub",
+                spec.to_name
+            ));
+            if !spec.to_col.is_empty() {
+                add_column(
+                    &mut sch.tables[to as usize],
+                    Column {
+                        name: spec.to_col.clone(),
+                        typ: "—".to_string(),
+                        pk: true,
+                        fk: false,
+                        uk: false,
+                        not_null: true,
+                        note: String::new(),
+                    },
+                );
+            }
+        }
+        // FK badge + cardinality refinement from column facts
+        let mut from_card = spec.from_card.clone();
+        let mut to_card = spec.to_card.clone();
+        let mut fk_nullable = false;
+        let mut fk_unique = false;
+        for c in sch.tables[from as usize].cols.iter_mut() {
+            if lower(&c.name) == lower(&spec.from_col) {
+                c.fk = true;
+                fk_nullable = !c.not_null;
+                fk_unique = c.uk || c.pk;
+            }
+        }
+        if sch.format == "sql" || sch.format == "prisma" {
+            // referencing side is many unless the FK itself is unique/PK
+            from_card = if fk_unique { "one".to_string() } else { "many".to_string() };
+            to_card = if fk_nullable { "one-opt".to_string() } else { "one".to_string() };
+            if fk_unique && fk_nullable {
+                from_card = "one-opt".to_string();
+            }
+        } else if fk_nullable && to_card == "one" {
+            to_card = "one-opt".to_string();
+        }
+        // de-duplicate identical relations (Prisma back-relation pairs etc.)
+        let dup = sch.rels.iter().any(|r| {
+            r.from == from
+                && r.to == to
+                && lower(&r.from_col) == lower(&spec.from_col)
+                && lower(&r.to_col) == lower(&spec.to_col)
+        });
+        if dup {
+            continue;
+        }
+        sch.rels.push(Rel {
+            from,
+            from_col: spec.from_col.clone(),
+            to,
+            to_col: spec.to_col.clone(),
+            from_card,
+            to_card,
+            label: spec.label.clone(),
+        });
+    }
+}
+
+// ---------- options & theme ----------
+
+#[derive(Clone)]
+struct Opts {
+    no_types: bool,
+    keys_only: bool,
+    include: Vec<String>,
+    exclude: Vec<String>,
+    hide_fk_to: Vec<String>,
+}
+
+#[derive(Clone)]
+struct Theme {
+    bg: String,
+    header: String,
+    header_text: String,
+    box_fill: String,
+    border: String,
+    text: String,
+    muted: String,
+    edge: String,
+    accent: String,
+    row_alt: String,
+    label_bg: String,
+    group: String,
+}
+
+fn theme_light() -> Theme {
+    Theme {
+        bg: "#ffffff".to_string(),
+        header: "#2f4b7c".to_string(),
+        header_text: "#ffffff".to_string(),
+        box_fill: "#ffffff".to_string(),
+        border: "#8aa0b8".to_string(),
+        text: "#1c2733".to_string(),
+        muted: "#6b7a89".to_string(),
+        edge: "#5b7fa6".to_string(),
+        accent: "#2f4b7c".to_string(),
+        row_alt: "#f2f6fb".to_string(),
+        label_bg: "#ffffff".to_string(),
+        group: "#eef3f9".to_string(),
+    }
+}
+fn theme_dark() -> Theme {
+    Theme {
+        bg: "#141a22".to_string(),
+        header: "#2b4a73".to_string(),
+        header_text: "#ffffff".to_string(),
+        box_fill: "#1d2632".to_string(),
+        border: "#4a5f78".to_string(),
+        text: "#e6edf5".to_string(),
+        muted: "#93a5b8".to_string(),
+        edge: "#8fb0d4".to_string(),
+        accent: "#8fb0d4".to_string(),
+        row_alt: "#232f3e".to_string(),
+        label_bg: "#141a22".to_string(),
+        group: "#1a232f".to_string(),
+    }
+}
+
+fn valid_hex(s: &str) -> bool {
+    let t = s.trim();
+    t.len() >= 4
+        && t.starts_with('#')
+        && t[1..].chars().all(|c| c.is_ascii_hexdigit())
+        && [4usize, 5, 7, 9].contains(&t.len())
+}
+
+fn theme_from_file(path: &str) -> Result<Theme, String> {
+    let text = std::fs::read_to_string(path)
+        .map_err(|e| format!("error: cannot read theme file {}: {}", path, e))?;
+    let mut th = theme_light();
+    for raw in text.lines() {
+        let line = raw.trim().trim_matches(|c| c == '{' || c == '}' || c == ',');
+        if line.is_empty() || line.starts_with("//") || line.starts_with('#') && !line.contains('=')
+        {
+            continue;
+        }
+        // find a #hex value
+        let mut value = String::new();
+        for word in line.split(|c: char| c == ' ' || c == '\t' || c == '"' || c == '\'' || c == ':' || c == '=' || c == ',') {
+            if valid_hex(word) {
+                value = lower(word);
+            }
+        }
+        if value.is_empty() {
+            continue;
+        }
+        let key = lower(line);
+        if key.contains("background") || key.contains("\"bg\"") || key.starts_with("bg") {
+            th.bg = value.clone();
+            th.label_bg = value;
+        } else if key.contains("header-text") || key.contains("header_text") {
+            th.header_text = value;
+        } else if key.contains("header") {
+            th.header = value;
+        } else if key.contains("box") {
+            th.box_fill = value;
+        } else if key.contains("border") {
+            th.border = value;
+        } else if key.contains("muted") {
+            th.muted = value;
+        } else if key.contains("edge") {
+            th.edge = value;
+        } else if key.contains("accent") {
+            th.accent = value;
+        } else if key.contains("text") {
+            th.text = value;
+        }
+    }
+    Ok(th)
+}
+
+// ---------- filtering ----------
+
+fn apply_filters(sch: &mut Schema, opts: &Opts) {
+    // hide-fk-to first (links only; tables stay)
+    if !opts.hide_fk_to.is_empty() {
+        let hide: Vec<i64> = sch
+            .tables
+            .iter()
+            .enumerate()
+            .filter(|(_, t)| name_matches(&opts.hide_fk_to, &t.name) || name_matches(&opts.hide_fk_to, &t.alias))
+            .map(|(i, _)| i as i64)
+            .collect();
+        sch.rels.retain(|r| !hide.contains(&r.to));
+    }
+    let keep: Vec<bool> = sch
+        .tables
+        .iter()
+        .map(|t| {
+            let inc = opts.include.is_empty()
+                || name_matches(&opts.include, &t.name)
+                || name_matches(&opts.include, &t.alias);
+            let exc = name_matches(&opts.exclude, &t.name) || name_matches(&opts.exclude, &t.alias);
+            inc && !exc
+        })
+        .collect();
+    if keep.iter().all(|k| *k) {
+        refresh_fk_badges(sch);
+        return;
+    }
+    let mut remap: Vec<i64> = vec![-1; sch.tables.len()];
+    let mut tables: Vec<Table> = Vec::new();
+    for (i, t) in sch.tables.iter().enumerate() {
+        if keep[i] {
+            remap[i] = tables.len() as i64;
+            tables.push(t.clone());
+        }
+    }
+    sch.tables = tables;
+    let mut rels: Vec<Rel> = Vec::new();
+    for r in &sch.rels {
+        if remap[r.from as usize] >= 0 && remap[r.to as usize] >= 0 {
+            let mut nr = r.clone();
+            nr.from = remap[r.from as usize];
+            nr.to = remap[r.to as usize];
+            rels.push(nr);
+        }
+    }
+    sch.rels = rels;
+    refresh_fk_badges(sch);
+}
+
+fn refresh_fk_badges(sch: &mut Schema) {
+    let rels = sch.rels.clone();
+    for (i, t) in sch.tables.iter_mut().enumerate() {
+        for c in t.cols.iter_mut() {
+            if c.fk {
+                c.fk = rels
+                    .iter()
+                    .any(|r| r.from == i as i64 && lower(&r.from_col) == lower(&c.name));
+            }
+        }
+    }
+}
+
+// ---------- layout ----------
+
+const FS: f64 = 12.5;
+const HEADER_H: f64 = 30.0;
+const ROW_H: f64 = 19.0;
+const GAP_X: f64 = 96.0;
+const GAP_Y: f64 = 72.0;
+const MARGIN: f64 = 36.0;
+
+#[derive(Clone)]
+struct Box {
+    x: f64,
+    y: f64,
+    w: f64,
+    h: f64,
+    shown: Vec<usize>, // column indices displayed
+    hidden: usize,
+}
+
+struct Layout {
+    boxes: Vec<Box>,
+    width: f64,
+    height: f64,
+    gutter_x: Vec<f64>,
+    gutter_y: Vec<f64>,
+    order: Vec<usize>,
+}
+
+fn badges(c: &Column) -> String {
+    let mut b = String::new();
+    if c.pk {
+        b.push_str("PK");
+    }
+    if c.fk {
+        if !b.is_empty() {
+            b.push(' ');
+        }
+        b.push_str("FK");
+    }
+    if c.uk && !c.pk {
+        if !b.is_empty() {
+            b.push(' ');
+        }
+        b.push_str("UK");
+    }
+    b
+}
+
+fn shown_cols(t: &Table, opts: &Opts) -> (Vec<usize>, usize) {
+    let mut shown: Vec<usize> = Vec::new();
+    for (i, c) in t.cols.iter().enumerate() {
+        if !opts.keys_only || c.pk || c.fk || c.uk {
+            shown.push(i);
+        }
+    }
+    let hidden = t.cols.len() - shown.len();
+    (shown, hidden)
+}
+
+fn layout(sch: &Schema, opts: &Opts) -> Layout {
+    let n = sch.tables.len();
+    // box sizes
+    let mut ws: Vec<f64> = Vec::new();
+    let mut hs: Vec<f64> = Vec::new();
+    let mut showns: Vec<Vec<usize>> = Vec::new();
+    let mut hiddens: Vec<usize> = Vec::new();
+    for t in &sch.tables {
+        let (shown, hidden) = shown_cols(t, opts);
+        let mut w = text_w(&t.name, FS + 1.0) + 28.0;
+        for &ci in &shown {
+            let c = &t.cols[ci];
+            let mut row = text_w(&c.name, FS) + 18.0;
+            let b = badges(c);
+            if !b.is_empty() {
+                row += text_w(&b, 9.5) + 12.0;
+            }
+            if !opts.no_types {
+                row += text_w(&c.typ, FS - 1.0) + 18.0;
+            }
+            if row > w {
+                w = row;
+            }
+        }
+        if shown.is_empty() {
+            w = w.max(150.0);
+        }
+        w = w.max(150.0).min(400.0);
+        let extra = if hidden > 0 { 1.0 } else { 0.0 };
+        let rows = (shown.len() as f64 + extra).max(1.0);
+        let h = HEADER_H + rows * ROW_H + 8.0;
+        ws.push(w);
+        hs.push(h);
+        showns.push(shown);
+        hiddens.push(hidden);
+    }
+    // BFS order over the relation graph, highest degree first, so related
+    // tables land near each other in the grid. Deterministic tie-breaks.
+    let mut degree: Vec<i64> = vec![0; n];
+    let mut adj: Vec<Vec<usize>> = vec![Vec::new(); n];
+    for r in &sch.rels {
+        if r.from != r.to {
+            degree[r.from as usize] += 1;
+            degree[r.to as usize] += 1;
+            adj[r.from as usize].push(r.to as usize);
+            adj[r.to as usize].push(r.from as usize);
+        }
+    }
+    let mut visited: Vec<bool> = vec![false; n];
+    let mut order: Vec<usize> = Vec::new();
+    loop {
+        // next component seed: unvisited, highest degree, lowest index
+        let mut seed: i64 = -1;
+        for i in 0..n {
+            if !visited[i] && (seed < 0 || degree[i] > degree[seed as usize]) {
+                seed = i as i64;
+            }
+        }
+        if seed < 0 {
+            break;
+        }
+        let mut queue: Vec<usize> = vec![seed as usize];
+        visited[seed as usize] = true;
+        let mut qi = 0usize;
+        while qi < queue.len() {
+            let u = queue[qi];
+            qi += 1;
+            order.push(u);
+            let mut nbrs: Vec<usize> = Vec::new();
+            for &v in &adj[u] {
+                if !visited[v] && !nbrs.contains(&v) {
+                    nbrs.push(v);
+                }
+            }
+            nbrs.sort_by(|&a, &b| degree[b].cmp(&degree[a]).then(a.cmp(&b)));
+            for v in nbrs {
+                if !visited[v] {
+                    visited[v] = true;
+                    queue.push(v);
+                }
+            }
+        }
+    }
+    let cols = if n <= 1 {
+        1
+    } else if n <= 4 {
+        2
+    } else {
+        ((n as f64 * 1.35).sqrt().ceil() as usize).max(2)
+    };
+    let rows = (n + cols - 1) / cols.max(1);
+    let mut col_w: Vec<f64> = vec![0.0; cols];
+    let mut row_h: Vec<f64> = vec![0.0; rows];
+    for (pos, &ti) in order.iter().enumerate() {
+        let (c, r) = (pos % cols, pos / cols);
+        if ws[ti] > col_w[c] {
+            col_w[c] = ws[ti];
+        }
+        if hs[ti] > row_h[r] {
+            row_h[r] = hs[ti];
+        }
+    }
+    let mut col_x: Vec<f64> = Vec::new();
+    let mut x = MARGIN;
+    for c in 0..cols {
+        col_x.push(x);
+        x += col_w[c] + GAP_X;
+    }
+    let width = x - GAP_X + MARGIN;
+    let mut row_y: Vec<f64> = Vec::new();
+    let mut y = MARGIN;
+    for r in 0..rows {
+        row_y.push(y);
+        y += row_h[r] + GAP_Y;
+    }
+    let height = y - GAP_Y + MARGIN;
+    let mut boxes: Vec<Box> = (0..n)
+        .map(|_| Box { x: 0.0, y: 0.0, w: 0.0, h: 0.0, shown: Vec::new(), hidden: 0 })
+        .collect();
+    for (pos, &ti) in order.iter().enumerate() {
+        let (c, r) = (pos % cols, pos / cols);
+        boxes[ti] = Box {
+            x: col_x[c] + (col_w[c] - ws[ti]) / 2.0,
+            y: row_y[r],
+            w: ws[ti],
+            h: hs[ti],
+            shown: showns[ti].clone(),
+            hidden: hiddens[ti],
+        };
+    }
+    // routing gutters: channels between columns / rows plus outer margins
+    let mut gutter_x: Vec<f64> = vec![MARGIN / 2.0];
+    for c in 0..cols {
+        if c + 1 < cols {
+            gutter_x.push(col_x[c] + col_w[c] + GAP_X / 2.0);
+        }
+    }
+    gutter_x.push(width - MARGIN / 2.0);
+    let mut gutter_y: Vec<f64> = vec![MARGIN / 2.0];
+    for r in 0..rows {
+        if r + 1 < rows {
+            gutter_y.push(row_y[r] + row_h[r] + GAP_Y / 2.0);
+        }
+    }
+    gutter_y.push(height - MARGIN / 2.0);
+    Layout { boxes, width, height, gutter_x, gutter_y, order }
+}
+
+// ---------- edge routing ----------
+
+type Pt = (f64, f64);
+
+fn anchor(sch: &Schema, lay: &Layout, ti: usize, col_name: &str, side: i64) -> Pt {
+    let b = &lay.boxes[ti];
+    let x = if side < 0 { b.x } else { b.x + b.w };
+    // row of the named column if displayed, else header centre
+    let mut y = b.y + HEADER_H / 2.0;
+    for (row, &ci) in b.shown.iter().enumerate() {
+        if lower(&sch.tables[ti].cols[ci].name) == lower(col_name) {
+            y = b.y + HEADER_H + row as f64 * ROW_H + ROW_H / 2.0;
+            break;
+        }
+    }
+    (x, y)
+}
+
+fn seg_hits_box(a: Pt, b: Pt, bx: &Box) -> bool {
+    // orthogonal segments only; interior intersection (touching edge is ok)
+    let (x1, y1) = a;
+    let (x2, y2) = b;
+    if (y1 - y2).abs() < 0.01 {
+        // horizontal
+        if y1 <= bx.y + 0.5 || y1 >= bx.y + bx.h - 0.5 {
+            return false;
+        }
+        let (lo, hi) = (x1.min(x2), x1.max(x2));
+        return hi > bx.x + 0.5 && lo < bx.x + bx.w - 0.5;
+    }
+    if (x1 - x2).abs() < 0.01 {
+        if x1 <= bx.x + 0.5 || x1 >= bx.x + bx.w - 0.5 {
+            return false;
+        }
+        let (lo, hi) = (y1.min(y2), y1.max(y2));
+        return hi > bx.y + 0.5 && lo < bx.y + bx.h - 0.5;
+    }
+    false
+}
+
+fn segs_cross(a: Pt, b: Pt, c: Pt, d: Pt) -> bool {
+    // one horizontal, one vertical, proper crossing
+    let a_h = (a.1 - b.1).abs() < 0.01;
+    let c_h = (c.1 - d.1).abs() < 0.01;
+    if a_h == c_h {
+        return false;
+    }
+    let (h1, h2, v1, v2) = if a_h { (a, b, c, d) } else { (c, d, a, b) };
+    let x = v1.0;
+    let y = h1.1;
+    x > h1.0.min(h2.0) + 0.5
+        && x < h1.0.max(h2.0) - 0.5
+        && y > v1.1.min(v2.1) + 0.5
+        && y < v1.1.max(v2.1) - 0.5
+}
+
+fn simplify(pts: Vec<Pt>) -> Vec<Pt> {
+    let mut out: Vec<Pt> = Vec::new();
+    for p in pts {
+        if let Some(&last) = out.last() {
+            if (last.0 - p.0).abs() < 0.01 && (last.1 - p.1).abs() < 0.01 {
+                continue;
+            }
+        }
+        out.push(p);
+        while out.len() >= 3 {
+            let m = out.len();
+            let (a, b, c) = (out[m - 3], out[m - 2], out[m - 1]);
+            let collinear = ((a.0 - b.0).abs() < 0.01 && (b.0 - c.0).abs() < 0.01)
+                || ((a.1 - b.1).abs() < 0.01 && (b.1 - c.1).abs() < 0.01);
+            if collinear {
+                out.remove(m - 2);
+            } else {
+                break;
+            }
+        }
+    }
+    out
+}
+
+fn bbox_of(pts: &Vec<Pt>) -> (f64, f64, f64, f64) {
+    let (mut x0, mut y0, mut x1, mut y1) = (1e18f64, 1e18f64, -1e18f64, -1e18f64);
+    for p in pts {
+        x0 = x0.min(p.0);
+        y0 = y0.min(p.1);
+        x1 = x1.max(p.0);
+        y1 = y1.max(p.1);
+    }
+    (x0, y0, x1, y1)
+}
+
+fn route_all(sch: &Schema, lay: &Layout) -> Vec<Vec<Pt>> {
+    let mut routes: Vec<Vec<Pt>> = Vec::new();
+    let mut route_bbox: Vec<(f64, f64, f64, f64)> = Vec::new();
+    // stagger parallel edges between the same pair
+    let mut pair_seen: Vec<(i64, i64, i64)> = Vec::new();
+    for rel in &sch.rels {
+        let (f, t) = (rel.from as usize, rel.to as usize);
+        if f == t {
+            // self-reference: loop out the side with room, over the top,
+            // and into the header edge
+            let b = &lay.boxes[f];
+            let right = b.x + b.w + 44.0 < lay.width;
+            let side = if right { 1 } else { -1 };
+            let a = anchor(sch, lay, f, &rel.from_col, side);
+            let lx = if right { b.x + b.w + 34.0 } else { b.x - 34.0 };
+            let top = (b.y - 20.0).max(10.0);
+            let entry_x = if right { b.x + b.w - 26.0 } else { b.x + 26.0 };
+            let route = vec![a, (lx, a.1), (lx, top), (entry_x, top), (entry_x, b.y)];
+            let route = simplify(route);
+            route_bbox.push(bbox_of(&route));
+            routes.push(route);
+            continue;
+        }
+        let key = (rel.from.min(rel.to), rel.from.max(rel.to), 0);
+        let mut nth = 0i64;
+        for p in &pair_seen {
+            if p.0 == key.0 && p.1 == key.1 {
+                nth += 1;
+            }
+        }
+        pair_seen.push(key);
+        let stagger = (nth as f64) * 7.0;
+        let fb = &lay.boxes[f];
+        let tb = &lay.boxes[t];
+        // candidate gutter xs near each box (adjacent channels + outer)
+        let mut gx_from: Vec<f64> = Vec::new();
+        let mut gx_to: Vec<f64> = Vec::new();
+        for &g in &lay.gutter_x {
+            if g < fb.x + fb.w + GAP_X || g > fb.x - GAP_X {
+                gx_from.push(g + stagger);
+            }
+            if g < tb.x + tb.w + GAP_X || g > tb.x - GAP_X {
+                gx_to.push(g + stagger);
+            }
+        }
+        // keep the nearest few to bound the search on huge schemas
+        gx_from.sort_by(|a, b| {
+            (a - (fb.x + fb.w / 2.0))
+                .abs()
+                .partial_cmp(&(b - (fb.x + fb.w / 2.0)).abs())
+                .unwrap_or(std::cmp::Ordering::Equal)
+        });
+        gx_from.truncate(if sch.tables.len() <= 40 { 8 } else { 4 });
+        gx_to.sort_by(|a, b| {
+            (a - (tb.x + tb.w / 2.0))
+                .abs()
+                .partial_cmp(&(b - (tb.x + tb.w / 2.0)).abs())
+                .unwrap_or(std::cmp::Ordering::Equal)
+        });
+        gx_to.truncate(if sch.tables.len() <= 40 { 8 } else { 4 });
+        let mut gy_opts: Vec<f64> = lay.gutter_y.iter().map(|g| g + stagger).collect();
+        // also direct Z at the two anchor heights (added per candidate)
+        let mut best: Vec<Pt> = Vec::new();
+        let mut best_score = 1e18f64;
+        for &gx1 in &gx_from {
+            let side1 = if gx1 < fb.x + fb.w / 2.0 { -1 } else { 1 };
+            let a = anchor(sch, lay, f, &rel.from_col, side1);
+            for &gx2 in &gx_to {
+                let side2 = if gx2 < tb.x + tb.w / 2.0 { -1 } else { 1 };
+                let e = anchor(sch, lay, t, &rel.to_col, side2);
+                // only row gutters near the two anchors / midpoint:
+                // distant detours never win once length is priced in
+                let mid_y = (a.1 + e.1) / 2.0;
+                let mut gys: Vec<f64> = Vec::new();
+                let mut sorted_gy = gy_opts.clone();
+                sorted_gy.sort_by(|x, y| {
+                    (x - mid_y).abs().partial_cmp(&(y - mid_y).abs())
+                        .unwrap_or(std::cmp::Ordering::Equal)
+                });
+                for g in sorted_gy.iter().take(if sch.tables.len() <= 40 { 64 } else { 7 }) {
+                    gys.push(*g);
+                }
+                gys.push(mid_y + stagger);
+                for &gy in &gys {
+                    let cand = simplify(vec![
+                        a,
+                        (gx1, a.1),
+                        (gx1, gy),
+                        (gx2, gy),
+                        (gx2, e.1),
+                        e,
+                    ]);
+                    if cand.len() < 2 {
+                        continue;
+                    }
+                    let mut score = 0.0f64;
+                    let mut len = 0.0f64;
+                    let cb = bbox_of(&cand);
+                    for w in cand.windows(2) {
+                        len += (w[0].0 - w[1].0).abs() + (w[0].1 - w[1].1).abs();
+                        for (bi, bx) in lay.boxes.iter().enumerate() {
+                            if bi != f && bi != t && seg_hits_box(w[0], w[1], bx) {
+                                score += 100000.0;
+                            }
+                        }
+                        for (pi, prev) in routes.iter().enumerate() {
+                            let pb = route_bbox[pi];
+                            if pb.2 < cb.0 || cb.2 < pb.0 || pb.3 < cb.1 || cb.3 < pb.1 {
+                                continue;
+                            }
+                            for pw in prev.windows(2) {
+                                if segs_cross(w[0], w[1], pw[0], pw[1]) {
+                                    score += 260.0;
+                                }
+                            }
+                        }
+                        if score > best_score {
+                            break;
+                        }
+                    }
+                    score += len * 0.05 + cand.len() as f64 * 3.0;
+                    if score < best_score {
+                        best_score = score;
+                        best = cand;
+                    }
+                }
+            }
+        }
+        if best.is_empty() {
+            let a = anchor(sch, lay, f, &rel.from_col, 1);
+            let e = anchor(sch, lay, t, &rel.to_col, -1);
+            best = vec![a, ((a.0 + e.0) / 2.0, a.1), ((a.0 + e.0) / 2.0, e.1), e];
+        }
+        route_bbox.push(bbox_of(&best));
+        routes.push(best);
+        let _ = &mut gy_opts;
+    }
+    routes
+}
+
+struct Stats {
+    overlaps: usize,
+    through: usize,
+    crossings: usize,
+}
+
+fn stats(sch: &Schema, lay: &Layout, routes: &Vec<Vec<Pt>>) -> Stats {
+    let mut overlaps = 0usize;
+    for i in 0..lay.boxes.len() {
+        for j in i + 1..lay.boxes.len() {
+            let (a, b) = (&lay.boxes[i], &lay.boxes[j]);
+            if a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h {
+                overlaps += 1;
+            }
+        }
+    }
+    let mut through = 0usize;
+    for (ri, route) in routes.iter().enumerate() {
+        let rel = &sch.rels[ri];
+        for (bi, bx) in lay.boxes.iter().enumerate() {
+            if bi == rel.from as usize || bi == rel.to as usize {
+                continue;
+            }
+            let mut hit = false;
+            for w in route.windows(2) {
+                if seg_hits_box(w[0], w[1], bx) {
+                    hit = true;
+                }
+            }
+            if hit {
+                through += 1;
+            }
+        }
+    }
+    let mut crossings = 0usize;
+    for i in 0..routes.len() {
+        for j in i + 1..routes.len() {
+            for a in routes[i].windows(2) {
+                for b in routes[j].windows(2) {
+                    if segs_cross(a[0], a[1], b[0], b[1]) {
+                        crossings += 1;
+                    }
+                }
+            }
+        }
+    }
+    Stats { overlaps, through, crossings }
+}
+
+// ---------- SVG rendering ----------
+
+const ACCENTS: &[&str] = &[
+    "#2f4b7c", "#7c2f4b", "#2f7c5a", "#7c5a2f", "#4b2f7c", "#2f6b7c", "#7c3a2f", "#3a5a2f",
+];
+
+fn accent_for(name: &str, th: &Theme, dark: bool) -> String {
+    if dark {
+        return th.header.clone();
+    }
+    let mut h: u32 = 2166136261;
+    for c in name.chars() {
+        h = (h ^ (c as u32)).wrapping_mul(16777619);
+    }
+    ACCENTS[(h as usize) % ACCENTS.len()].to_string()
+}
+
+/// Crow's-foot / bar / circle marker at endpoint `e`, approached from `from`.
+fn marker(o: &mut String, from: Pt, e: Pt, card: &str, color: &str) {
+    let dx = e.0 - from.0;
+    let dy = e.1 - from.1;
+    let len = (dx * dx + dy * dy).sqrt();
+    if len < 1.0 {
+        return;
+    }
+    let (ux, uy) = (dx / len, dy / len);
+    let (px, py) = (-uy, ux);
+    let many = card.starts_with("many");
+    let optional = card.ends_with("-opt");
+    let back = |d: f64, off: f64| -> Pt { (e.0 - ux * d + px * off, e.1 - uy * d + py * off) };
+    if many {
+        for off in [-8.0, 0.0, 8.0] {
+            let p = back(15.0, off);
+            o.push_str(&format!(
+                "<line x1=\"{}\" y1=\"{}\" x2=\"{}\" y2=\"{}\" stroke=\"{}\" stroke-width=\"1.6\"/>\n",
+                fmt(p.0), fmt(p.1), fmt(e.0), fmt(e.1), esc(color)
+            ));
+        }
+    } else {
+        let a = back(11.0, -8.0);
+        let b = back(11.0, 8.0);
+        o.push_str(&format!(
+            "<line x1=\"{}\" y1=\"{}\" x2=\"{}\" y2=\"{}\" stroke=\"{}\" stroke-width=\"1.8\"/>\n",
+            fmt(a.0), fmt(a.1), fmt(b.0), fmt(b.1), esc(color)
+        ));
+    }
+    if optional {
+        let c = back(22.0, 0.0);
+        o.push_str(&format!(
+            "<circle cx=\"{}\" cy=\"{}\" r=\"4.5\" fill=\"none\" stroke=\"{}\" stroke-width=\"1.6\"/>\n",
+            fmt(c.0), fmt(c.1), esc(color)
+        ));
+    }
+}
+
+fn render(sch: &Schema, lay: &Layout, routes: &Vec<Vec<Pt>>, opts: &Opts, th: &Theme, dark: bool) -> String {
+    let mut o = String::new();
+    o.push_str(&format!(
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{}\" height=\"{}\" viewBox=\"0 0 {} {}\" font-family=\"'Segoe UI','Noto Sans','Noto Sans Bengali',Helvetica,Arial,sans-serif\">\n",
+        fmt(lay.width), fmt(lay.height), fmt(lay.width), fmt(lay.height)
+    ));
+    o.push_str(&format!(
+        "<title>Entity-relationship diagram: {} tables, {} relations</title>\n",
+        sch.tables.len(),
+        sch.rels.len()
+    ));
+    o.push_str(&format!(
+        "<rect width=\"{}\" height=\"{}\" fill=\"{}\"/>\n",
+        fmt(lay.width), fmt(lay.height), esc(&th.bg)
+    ));
+    // TableGroup clusters
+    let mut groups: Vec<String> = Vec::new();
+    for t in &sch.tables {
+        if !t.group.is_empty() && !groups.contains(&t.group) {
+            groups.push(t.group.clone());
+        }
+    }
+    for g in &groups {
+        let members: Vec<usize> = sch
+            .tables
+            .iter()
+            .enumerate()
+            .filter(|(_, t)| &t.group == g)
+            .map(|(i, _)| i)
+            .collect();
+        if members.len() < 2 {
+            continue;
+        }
+        let (mut x0, mut y0, mut x1, mut y1) = (1e9f64, 1e9f64, -1e9f64, -1e9f64);
+        for &m in &members {
+            let b = &lay.boxes[m];
+            x0 = x0.min(b.x);
+            y0 = y0.min(b.y);
+            x1 = x1.max(b.x + b.w);
+            y1 = y1.max(b.y + b.h);
+        }
+        o.push_str(&format!(
+            "<rect x=\"{}\" y=\"{}\" width=\"{}\" height=\"{}\" rx=\"10\" fill=\"{}\" stroke=\"{}\" stroke-dasharray=\"5 4\"/>\n",
+            fmt(x0 - 14.0), fmt(y0 - 22.0), fmt(x1 - x0 + 28.0), fmt(y1 - y0 + 36.0),
+            esc(&th.group), esc(&th.border)
+        ));
+        o.push_str(&format!(
+            "<text x=\"{}\" y=\"{}\" font-size=\"11\" font-weight=\"bold\" fill=\"{}\">{}</text>\n",
+            fmt(x0 - 6.0), fmt(y0 - 8.0), esc(&th.muted), esc(g)
+        ));
+    }
+    // edges under boxes
+    for (ri, route) in routes.iter().enumerate() {
+        let rel = &sch.rels[ri];
+        let mut d = String::new();
+        for (k, p) in route.iter().enumerate() {
+            d.push_str(&format!("{}{} {} ", if k == 0 { "M" } else { "L" }, fmt(p.0), fmt(p.1)));
+        }
+        o.push_str(&format!(
+            "<path d=\"{}\" fill=\"none\" stroke=\"{}\" stroke-width=\"1.5\"><title>{}.{} → {}.{}</title></path>\n",
+            d.trim(),
+            esc(&th.edge),
+            esc(&sch.tables[rel.from as usize].name),
+            esc(&rel.from_col),
+            esc(&sch.tables[rel.to as usize].name),
+            esc(&rel.to_col)
+        ));
+        if route.len() >= 2 {
+            marker(&mut o, route[1], route[0], &rel.from_card, &th.edge);
+            let m = route.len();
+            marker(&mut o, route[m - 2], route[m - 1], &rel.to_card, &th.edge);
+        }
+        // label on the longest segment
+        if !rel.label.is_empty() && route.len() >= 2 {
+            let mut best_len = 0.0f64;
+            let mut mid: Pt = route[0];
+            let mut horiz = true;
+            for w in route.windows(2) {
+                let l = (w[0].0 - w[1].0).abs() + (w[0].1 - w[1].1).abs();
+                if l > best_len {
+                    best_len = l;
+                    mid = ((w[0].0 + w[1].0) / 2.0, (w[0].1 + w[1].1) / 2.0);
+                    horiz = (w[0].1 - w[1].1).abs() < 0.01;
+                }
+            }
+            if horiz && rel.from != rel.to {
+                mid.1 -= 9.0;
+            }
+            let label = trunc_w(&rel.label, 10.5, 150.0);
+            // sit above horizontal runs instead of covering the line
+            let mut mid = mid;
+            if rel.from == rel.to && route.len() >= 4 {
+                mid = ((route[2].0 + route[3].0) / 2.0, route[2].1 - 9.0);
+            }
+            let tw = text_w(&label, 10.5) + 8.0;
+            let mut mid = mid;
+            mid.0 = mid.0.max(tw / 2.0 + 2.0).min(lay.width - tw / 2.0 - 2.0);
+            mid.1 = mid.1.max(10.0).min(lay.height - 4.0);
+            o.push_str(&format!(
+                "<rect x=\"{}\" y=\"{}\" width=\"{}\" height=\"15\" rx=\"3\" fill=\"{}\" fill-opacity=\"0.88\"/>\n",
+                fmt(mid.0 - tw / 2.0), fmt(mid.1 - 7.5), fmt(tw), esc(&th.label_bg)
+            ));
+            o.push_str(&format!(
+                "<text x=\"{}\" y=\"{}\" font-size=\"10.5\" text-anchor=\"middle\" fill=\"{}\">{}</text>\n",
+                fmt(mid.0), fmt(mid.1 + 3.5), esc(&th.muted), esc(&label)
+            ));
+        }
+    }
+    // table boxes
+    for (ti, t) in sch.tables.iter().enumerate() {
+        let b = &lay.boxes[ti];
+        let header = accent_for(&t.name, th, dark);
+        o.push_str(&format!(
+            "<g><title>{}{}</title>\n",
+            esc(&t.name),
+            if t.note.is_empty() {
+                String::new()
+            } else {
+                format!(" — {}", esc(&t.note))
+            }
+        ));
+        o.push_str(&format!(
+            "<rect x=\"{}\" y=\"{}\" width=\"{}\" height=\"{}\" rx=\"6\" fill=\"{}\" stroke=\"{}\" stroke-width=\"1.4\"/>\n",
+            fmt(b.x), fmt(b.y), fmt(b.w), fmt(b.h), esc(&th.box_fill), esc(&th.border)
+        ));
+        // header with rounded top corners only
+        o.push_str(&format!(
+            "<path d=\"M{} {} a6 6 0 0 1 6 -6 h{} a6 6 0 0 1 6 6 v{} h{} Z\" fill=\"{}\"/>\n",
+            fmt(b.x), fmt(b.y + 6.0), fmt(b.w - 12.0), fmt(HEADER_H - 6.0), fmt(-b.w),
+            esc(&header)
+        ));
+        let name_disp = trunc_w(&t.name, FS + 1.0, b.w - 20.0);
+        o.push_str(&format!(
+            "<text x=\"{}\" y=\"{}\" font-size=\"{}\" font-weight=\"bold\" fill=\"{}\">{}</text>\n",
+            fmt(b.x + 10.0),
+            fmt(b.y + HEADER_H / 2.0 + 4.5),
+            fmt(FS + 1.0),
+            esc(&th.header_text),
+            esc(&name_disp)
+        ));
+        if b.shown.is_empty() {
+            o.push_str(&format!(
+                "<text x=\"{}\" y=\"{}\" font-size=\"{}\" font-style=\"italic\" fill=\"{}\">{}</text>\n",
+                fmt(b.x + 10.0),
+                fmt(b.y + HEADER_H + ROW_H / 2.0 + 4.0),
+                fmt(FS - 1.0),
+                esc(&th.muted),
+                if t.cols.is_empty() { "(no columns)" } else { "(no keys)" }
+            ));
+        }
+        for (row, &ci) in b.shown.iter().enumerate() {
+            let c = &t.cols[ci];
+            let ry = b.y + HEADER_H + row as f64 * ROW_H;
+            if row % 2 == 1 {
+                o.push_str(&format!(
+                    "<rect x=\"{}\" y=\"{}\" width=\"{}\" height=\"{}\" fill=\"{}\"/>\n",
+                    fmt(b.x + 1.0), fmt(ry), fmt(b.w - 2.0), fmt(ROW_H), esc(&th.row_alt)
+                ));
+            }
+            let badge = badges(c);
+            let badge_w = if badge.is_empty() { 0.0 } else { text_w(&badge, 9.5) + 10.0 };
+            let type_w = if opts.no_types { 0.0 } else { text_w(&c.typ, FS - 1.0) + 14.0 };
+            let name_budget = (b.w - 20.0 - badge_w - type_w).max(30.0);
+            let cname = trunc_w(&c.name, FS, name_budget);
+            o.push_str(&format!(
+                "<text x=\"{}\" y=\"{}\" font-size=\"{}\"{} fill=\"{}\">{}<title>{} {}{}{}</title></text>\n",
+                fmt(b.x + 10.0),
+                fmt(ry + ROW_H / 2.0 + 4.0),
+                fmt(FS),
+                if c.pk { " font-weight=\"bold\"" } else { "" },
+                esc(&th.text),
+                esc(&cname),
+                esc(&c.name),
+                if opts.no_types { String::new() } else { esc(&c.typ) },
+                if c.not_null { " NOT NULL" } else { "" },
+                if c.note.is_empty() {
+                    String::new()
+                } else {
+                    format!(" — {}", esc(&c.note))
+                }
+            ));
+            let mut right = b.x + b.w - 10.0;
+            if !opts.no_types {
+                let typ = trunc_w(&c.typ, FS - 1.0, (b.w - 28.0 - badge_w - text_w(&cname, FS)).max(40.0));
+                o.push_str(&format!(
+                    "<text x=\"{}\" y=\"{}\" font-size=\"{}\" text-anchor=\"end\" fill=\"{}\">{}</text>\n",
+                    fmt(right),
+                    fmt(ry + ROW_H / 2.0 + 4.0),
+                    fmt(FS - 1.0),
+                    esc(&th.muted),
+                    esc(&typ)
+                ));
+                right -= text_w(&typ, FS - 1.0) + 8.0;
+            }
+            if !badge.is_empty() {
+                o.push_str(&format!(
+                    "<text x=\"{}\" y=\"{}\" font-size=\"9.5\" font-weight=\"bold\" text-anchor=\"end\" fill=\"{}\">{}</text>\n",
+                    fmt(right),
+                    fmt(ry + ROW_H / 2.0 + 3.5),
+                    esc(&th.accent),
+                    esc(&badge)
+                ));
+            }
+        }
+        if b.hidden > 0 {
+            let ry = b.y + HEADER_H + b.shown.len() as f64 * ROW_H;
+            o.push_str(&format!(
+                "<text x=\"{}\" y=\"{}\" font-size=\"{}\" font-style=\"italic\" fill=\"{}\">… {} more columns</text>\n",
+                fmt(b.x + 10.0),
+                fmt(ry + ROW_H / 2.0 + 4.0),
+                fmt(FS - 1.0),
+                esc(&th.muted),
+                b.hidden
+            ));
+        }
+        o.push_str("</g>\n");
+    }
+    o.push_str("</svg>\n");
+    o
+}
+
+// ---------- format detection ----------
+
+fn detect_format(path: &str, src: &str) -> String {
+    let p = lower(path);
+    if p.ends_with(".sql") || p.ends_with(".ddl") {
+        return "sql".to_string();
+    }
+    if p.ends_with(".dbml") {
+        return "dbml".to_string();
+    }
+    if p.ends_with(".prisma") {
+        return "prisma".to_string();
+    }
+    let head: String = src.chars().take(20000).collect();
+    let low = lower(&head);
+    if low.contains("create table") || low.contains("alter table") {
+        return "sql".to_string();
+    }
+    if low.contains("datasource ")
+        || low.contains("generator ")
+        || (low.contains("model ") && low.contains("@id"))
+        || low.contains("@@id")
+        || low.contains("@relation")
+    {
+        return "prisma".to_string();
+    }
+    if low.contains("table ") || low.contains("ref:") || low.contains("tablegroup") {
+        return "dbml".to_string();
+    }
+    if low.contains("model ") {
+        return "prisma".to_string();
+    }
+    "sql".to_string()
+}
+
+fn parse_as(format: &str, src: &str) -> Result<Schema, PErr> {
+    match format {
+        "sql" => parse_sql(src),
+        "dbml" => parse_dbml(src),
+        "prisma" => parse_prisma(src),
+        _ => Err(err(1, 1, format!("unknown format '{}'", format))),
+    }
+}
+
+// ---------- CLI ----------
+
+fn read_input(path: &str) -> Result<String, String> {
+    let bytes = if path == "-" {
+        let mut buf = Vec::new();
+        std::io::stdin()
+            .read_to_end(&mut buf)
+            .map_err(|e| format!("error: cannot read stdin: {}", e))?;
+        buf
+    } else {
+        std::fs::read(path).map_err(|e| format!("error: cannot read {}: {}", path, e))?
+    };
+    if bytes.len() > 16 * 1024 * 1024 {
+        return Err("error: input too large (16 MiB limit)".to_string());
+    }
+    Ok(String::from_utf8_lossy(&bytes).into_owned())
+}
+
+fn split_list(v: &str, out: &mut Vec<String>) {
+    for part in v.split(',') {
+        let p = part.trim();
+        if !p.is_empty() {
+            out.push(p.to_string());
+        }
+    }
+}
+
+fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let mut input = String::new();
+    let mut output = String::new();
+    let mut from = String::new();
+    let mut theme_arg = String::new();
+    let mut check = false;
+    let mut opts = Opts {
+        no_types: false,
+        keys_only: false,
+        include: Vec::new(),
+        exclude: Vec::new(),
+        hide_fk_to: Vec::new(),
+    };
+    let mut i = 0usize;
+    while i < args.len() {
+        let a = args[i].clone();
+        let mut value = |i: &mut usize, name: &str| -> String {
+            if let Some(eq) = a.find('=') {
+                return a[eq + 1..].to_string();
+            }
+            *i += 1;
+            if *i >= args.len() {
+                eprintln!("error: {} needs a value (try --help)", name);
+                std::process::exit(2);
+            }
+            args[*i].clone()
+        };
+        let flag = match a.find('=') {
+            Some(eq) if a.starts_with("--") => a[..eq].to_string(),
+            _ => a.clone(),
+        };
+        match flag.as_str() {
+            "-h" | "--help" => {
+                print!("{}", USAGE);
+                return;
+            }
+            "-v" | "--version" => {
+                println!("rattle-erd {}", VERSION);
+                return;
+            }
+            "--check" => check = true,
+            "--no-types" => opts.no_types = true,
+            "--hide-columns-except-keys" | "--keys-only" => opts.keys_only = true,
+            "--dark" => theme_arg = "dark".to_string(),
+            "-o" | "--output" => output = value(&mut i, "-o"),
+            "--from" => from = lower(&value(&mut i, "--from")),
+            "--theme" => theme_arg = value(&mut i, "--theme"),
+            "--include" => {
+                let v = value(&mut i, "--include");
+                split_list(&v, &mut opts.include);
+            }
+            "--exclude" => {
+                let v = value(&mut i, "--exclude");
+                split_list(&v, &mut opts.exclude);
+            }
+            "--hide-fk-to" => {
+                let v = value(&mut i, "--hide-fk-to");
+                split_list(&v, &mut opts.hide_fk_to);
+            }
+            "-pipe" | "--pipe" => input = "-".to_string(),
+            _ => {
+                if a.starts_with("-o") && a.len() > 2 {
+                    output = a[2..].to_string();
+                } else if a.starts_with('-') && a != "-" {
+                    eprintln!("error: unknown option '{}' (try --help)", a);
+                    std::process::exit(2);
+                } else if input.is_empty() {
+                    input = a.clone();
+                } else {
+                    eprintln!("error: unexpected extra argument '{}'", a);
+                    std::process::exit(2);
+                }
+            }
+        }
+        i += 1;
+    }
+    if input.is_empty() {
+        input = "-".to_string();
+    }
+    if !from.is_empty() && !["sql", "dbml", "prisma"].contains(&from.as_str()) {
+        eprintln!("error: --from must be sql, dbml or prisma (got '{}')", from);
+        std::process::exit(2);
+    }
+    if lower(&output).ends_with(".png") {
+        eprintln!("error: PNG output is not in v0.1.0; write SVG and convert if needed");
+        std::process::exit(2);
+    }
+    let src = match read_input(&input) {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("{}", e);
+            std::process::exit(1);
+        }
+    };
+    if src.trim().is_empty() {
+        eprintln!("error: 1:1: empty input (expected SQL DDL, DBML or a Prisma schema)");
+        std::process::exit(1);
+    }
+    let format = if from.is_empty() {
+        detect_format(&input, &src)
+    } else {
+        from.clone()
+    };
+    let mut sch = match parse_as(&format, &src) {
+        Ok(s) => s,
+        Err(e) => {
+            if input == "-" {
+                eprintln!("error: {}:{}: {}", e.line, e.col, e.msg);
+            } else {
+                eprintln!("error: {}:{}:{}: {}", input, e.line, e.col, e.msg);
+            }
+            std::process::exit(1);
+        }
+    };
+    resolve(&mut sch);
+    for w in &sch.warnings {
+        eprintln!("{}", w);
+    }
+    apply_filters(&mut sch, &opts);
+    if sch.tables.is_empty() {
+        eprintln!("error: 1:1: no tables left after --include/--exclude filtering");
+        std::process::exit(1);
+    }
+    let lay = layout(&sch, &opts);
+    let routes = route_all(&sch, &lay);
+    if check {
+        let st = stats(&sch, &lay, &routes);
+        let columns: usize = sch.tables.iter().map(|t| t.cols.len()).sum();
+        let warnings: Vec<String> = sch
+            .warnings
+            .iter()
+            .map(|w| format!("\"{}\"", json_esc(w)))
+            .collect();
+        println!(
+            "{{\"ok\":true,\"format\":\"{}\",\"tables\":{},\"columns\":{},\"relations\":{},\"overlaps\":{},\"edges_through_tables\":{},\"crossings\":{},\"width\":{},\"height\":{},\"warnings\":[{}]}}",
+            sch.format,
+            sch.tables.len(),
+            columns,
+            sch.rels.len(),
+            st.overlaps,
+            st.through,
+            st.crossings,
+            fmt(lay.width),
+            fmt(lay.height),
+            warnings.join(",")
+        );
+        return;
+    }
+    let (th, dark) = if theme_arg.is_empty() || lower(&theme_arg) == "light" {
+        (theme_light(), false)
+    } else if lower(&theme_arg) == "dark" {
+        (theme_dark(), true)
+    } else {
+        match theme_from_file(&theme_arg) {
+            Ok(t) => (t, false),
+            Err(e) => {
+                eprintln!("{}", e);
+                std::process::exit(1);
+            }
+        }
+    };
+    let svg = render(&sch, &lay, &routes, &opts, &th, dark);
+    if output.is_empty() || output == "-" {
+        let _ = std::io::stdout().write_all(svg.as_bytes());
+    } else if let Err(e) = std::fs::write(&output, &svg) {
+        eprintln!("error: cannot write {}: {}", output, e);
+        std::process::exit(1);
+    }
+}

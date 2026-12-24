@@ -1,0 +1,11 @@
+model Event {
+  id String @id @default(uuid())
+  at DateTime @default(now())
+  payload Json?
+  amount Decimal
+  big BigInt
+  ratio Float
+  data Bytes?
+  tags String[]
+  active Boolean @default(true)
+}

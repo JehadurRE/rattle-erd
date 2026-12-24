@@ -1,0 +1,10 @@
+model Post {
+  id Int @id
+  title String
+  tags Tag[]
+}
+model Tag {
+  id Int @id
+  label String @unique
+  posts Post[]
+}

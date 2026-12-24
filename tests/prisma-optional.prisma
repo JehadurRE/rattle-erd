@@ -1,0 +1,11 @@
+model Team {
+  id Int @id
+  name String
+  players Player[]
+}
+model Player {
+  id Int @id
+  name String
+  teamId Int?
+  team Team? @relation(fields: [teamId], references: [id])
+}

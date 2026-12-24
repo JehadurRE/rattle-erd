@@ -1,0 +1,6 @@
+Table users { id int [pk] }
+Table orders {
+  id int [pk]
+  user_id int [ref: > users.id, not null]
+  total decimal
+}

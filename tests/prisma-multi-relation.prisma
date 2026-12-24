@@ -1,0 +1,12 @@
+model User {
+  id Int @id
+  authored Post[] @relation("Author")
+  edited Post[] @relation("Editor")
+}
+model Post {
+  id Int @id
+  authorId Int
+  editorId Int?
+  author User @relation("Author", fields: [authorId], references: [id])
+  editor User? @relation("Editor", fields: [editorId], references: [id])
+}

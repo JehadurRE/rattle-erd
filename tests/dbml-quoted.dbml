@@ -1,0 +1,8 @@
+Table "order items" {
+  "order id" int [pk]
+  "product name" varchar [not null]
+}
+Table orders {
+  id int [pk]
+}
+Ref: "order items"."order id" > orders.id

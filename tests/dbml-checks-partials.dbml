@@ -1,0 +1,15 @@
+TablePartial timestamps {
+  created_at timestamp
+  updated_at timestamp
+}
+Table products {
+  id int [pk]
+  price decimal [not null]
+  ~timestamps
+  checks {
+    `price > 0` [name: 'positive_price']
+  }
+}
+Checks {
+  `price < 1000000`
+}

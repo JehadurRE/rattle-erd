@@ -1,0 +1,7 @@
+Table accounts {
+  id bigint [pk, increment]
+  email varchar(191) [unique, not null, note: 'login email']
+  status varchar [default: 'active', not null]
+  created_at timestamp [default: `now()`]
+  Note: 'Customer accounts'
+}
