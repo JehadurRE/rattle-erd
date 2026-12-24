@@ -203,15 +203,16 @@ edges are staggered. Same input, byte-identical SVG.
 
 ## Benchmarks
 
-Median wall time (process start + parse + layout + route + write),
-measured 24 Dec 2026 on the build machine with the `--proved
---release` binary; see [`benchmarks/`](benchmarks/README.md):
+Median wall time (process start + parse + layout + route + write)
+of the **v0.1.0 release binary** (`--proved --release`), measured
+24 Dec 2026 on the build machine — the same numbers as the v0.1.0
+GitHub Release notes; see [`benchmarks/`](benchmarks/README.md):
 
 | Input | rattle-erd median | SVG size | eralchemy / dbml-renderer |
 |---|---|---|---|
-| small (5 tables) | **1.13 ms** | 13,211 B | not measured |
-| medium (30 tables) | **21.21 ms** | 110,526 B | not measured |
-| large (150 tables, 294 relations) | **108.77 ms** | 586,249 B | not measured |
+| small (5 tables) | **0.61 ms** | 13,191 B | not measured |
+| medium (30 tables) | **15.43 ms** | 110,280 B | not measured |
+| large (150 tables, 294 relations) | **82.94 ms** | 584,783 B | not measured |
 
 Binary: 713,976 bytes, static-pie, zero dependencies. Competitor
 numbers are honestly **not measured** (not installed on the build
