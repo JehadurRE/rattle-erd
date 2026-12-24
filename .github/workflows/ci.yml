@@ -26,12 +26,16 @@ jobs:
               set -eu
               command -v rattle-run
               command -v python3 || { apt-get update -qq && apt-get install -y -qq python3; }
-              RATTLE_RUN="$(command -v rattle-run)" ./tests/run.sh
+              # translate the rattleup --build-only interface used by
+              # tests/run.sh to the rattle-build in this image
+              printf "#!/bin/sh\nfor a in \"\$@\"; do [ \"\$a\" = --build-only ] || set -- \"\$@\" \"\$a\"; shift; done\nexec rattle-build --unproved \"\$@\"\n" > /tmp/rattle-run-wrap
+              chmod +x /tmp/rattle-run-wrap
+              RATTLE_RUN=/tmp/rattle-run-wrap ./tests/run.sh
               for f in tests/*.sql tests/*.dbml tests/*.prisma examples/*.sql examples/*.dbml examples/*.prisma; do
                 ./build/rattle-erd --check "$f" > /dev/null
               done
               ./build/rattle-erd --check examples/large-erp.sql
-              rattle-run --proved --release --build-only -o build/rattle-erd-proved src/main.rt
+              rattle-build --proved --release -o build/rattle-erd-proved src/main.rt
               ./build/rattle-erd-proved --version
               printf "CREATE TABLE t (id int PRIMARY KEY);\n" | ./build/rattle-erd-proved - | grep -q "<svg"
               ls -la build/
