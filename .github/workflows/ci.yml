@@ -21,11 +21,11 @@ jobs:
       - name: Build, test, check and verify --proved (toolchain image)
         run: |
           set -euo pipefail
-          docker run --rm -v "$PWD:/src" -w /src \
+          docker run --rm --user root -e HOME=/tmp -v "$PWD:/src" -w /src \
             --entrypoint sh ghcr.io/rattle-tools/rattle:full -c '
               set -eu
               command -v rattle-run
-              command -v python3 || echo "no python3 in image"
+              command -v python3 || { apt-get update -qq && apt-get install -y -qq python3; }
               RATTLE_RUN="$(command -v rattle-run)" ./tests/run.sh
               for f in tests/*.sql tests/*.dbml tests/*.prisma examples/*.sql examples/*.dbml examples/*.prisma; do
                 ./build/rattle-erd --check "$f" > /dev/null
