@@ -19,19 +19,23 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ~/rattle-toolchain
-          key: rattleup-rattle-3237c1496
+          key: rattle-foundation-v0.1.0-preview.2
 
-      - name: Download Rattle toolchain (rattleup prebuilt)
+      # The rattleup release this originally used is no longer
+      # downloadable (404 on 24 Dec 2026); the Rattle Foundation
+      # preview ships the same rattle-x86_64-linux layout.
+      - name: Download Rattle toolchain (Rattle Foundation preview)
         if: steps.toolchain-cache.outputs.cache-hit != 'true'
         run: |
           set -euo pipefail
           mkdir -p ~/rattle-toolchain
           cd ~/rattle-toolchain
-          curl -fsSL -o rattle-x86_64-linux.tar.gz \
-            https://github.com/mikamika06/rattleup/releases/download/rattle-3237c1496/rattle-x86_64-linux.tar.gz
-          echo "fd8940895869c128ae6f43b01366ef292168f139a247633582601b729179fcca  rattle-x86_64-linux.tar.gz" | sha256sum -c -
-          tar xzf rattle-x86_64-linux.tar.gz
-          rm rattle-x86_64-linux.tar.gz
+          curl -fsSL -o rattle-x86_64-linux.tar.xz \
+            https://github.com/rattle-foundation/rattle/releases/download/v0.1.0-preview.2/rattle-x86_64-linux.tar.xz
+          echo "66f6d9ab1eab50afab4fb327db193996cc01487e0e582042742ddf9201189d79  rattle-x86_64-linux.tar.xz" | sha256sum -c -
+          tar xJf rattle-x86_64-linux.tar.xz
+          rm rattle-x86_64-linux.tar.xz
+          find ~/rattle-toolchain -maxdepth 3 -name rattle-run
 
       - name: Build and test
         env:
