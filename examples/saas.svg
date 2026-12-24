@@ -6,44 +6,32 @@
 <line x1="201" y1="94.5" x2="186" y2="94.5" stroke="#5b7fa6" stroke-width="1.6"/>
 <line x1="201" y1="86.5" x2="186" y2="94.5" stroke="#5b7fa6" stroke-width="1.6"/>
 <line x1="529.1" y1="67.5" x2="529.1" y2="83.5" stroke="#5b7fa6" stroke-width="1.8"/>
-<rect x="337.2" y="2.5" width="51.7" height="15" rx="3" fill="#ffffff" fill-opacity="0.88"/>
-<text x="363.1" y="13.5" font-size="10.5" text-anchor="middle" fill="#6b7a89">tenantId</text>
 <path d="M438.1 299.5 L492.1 299.5 L492.1 75.5 L540.1 75.5" fill="none" stroke="#5b7fa6" stroke-width="1.5"><title>Project.tenantId → Tenant.id</title></path>
 <line x1="453.1" y1="307.5" x2="438.1" y2="299.5" stroke="#5b7fa6" stroke-width="1.6"/>
 <line x1="453.1" y1="299.5" x2="438.1" y2="299.5" stroke="#5b7fa6" stroke-width="1.6"/>
 <line x1="453.1" y1="291.5" x2="438.1" y2="299.5" stroke="#5b7fa6" stroke-width="1.6"/>
 <line x1="529.1" y1="67.5" x2="529.1" y2="83.5" stroke="#5b7fa6" stroke-width="1.8"/>
-<rect x="466.3" y="180" width="51.7" height="15" rx="3" fill="#ffffff" fill-opacity="0.88"/>
-<text x="492.1" y="191" font-size="10.5" text-anchor="middle" fill="#6b7a89">tenantId</text>
 <path d="M282 94.5 L234 94.5 L234 280.5 L288.1 280.5" fill="none" stroke="#5b7fa6" stroke-width="1.5"><title>Task.projectId → Project.id</title></path>
 <line x1="267" y1="86.5" x2="282" y2="94.5" stroke="#5b7fa6" stroke-width="1.6"/>
 <line x1="267" y1="94.5" x2="282" y2="94.5" stroke="#5b7fa6" stroke-width="1.6"/>
 <line x1="267" y1="102.5" x2="282" y2="94.5" stroke="#5b7fa6" stroke-width="1.6"/>
 <line x1="277.1" y1="272.5" x2="277.1" y2="288.5" stroke="#5b7fa6" stroke-width="1.8"/>
-<rect x="206.4" y="180" width="55.3" height="15" rx="3" fill="#ffffff" fill-opacity="0.88"/>
-<text x="234" y="191" font-size="10.5" text-anchor="middle" fill="#6b7a89">projectId</text>
 <path d="M282 113.5 L234 113.5 L234 75.5 L186 75.5" fill="none" stroke="#5b7fa6" stroke-width="1.5"><title>Task.assigneeId → User.id</title></path>
 <line x1="267" y1="105.5" x2="282" y2="113.5" stroke="#5b7fa6" stroke-width="1.6"/>
 <line x1="267" y1="113.5" x2="282" y2="113.5" stroke="#5b7fa6" stroke-width="1.6"/>
 <line x1="267" y1="121.5" x2="282" y2="113.5" stroke="#5b7fa6" stroke-width="1.6"/>
 <line x1="197" y1="83.5" x2="197" y2="67.5" stroke="#5b7fa6" stroke-width="1.8"/>
 <circle cx="208" cy="75.5" r="4.5" fill="none" stroke="#5b7fa6" stroke-width="1.6"/>
-<rect x="231" y="97" width="54" height="15" rx="3" fill="#ffffff" fill-opacity="0.88"/>
-<text x="258" y="108" font-size="10.5" text-anchor="middle" fill="#6b7a89">Assignee</text>
 <path d="M186 299.5 L234 299.5 L234 75.5 L282 75.5" fill="none" stroke="#5b7fa6" stroke-width="1.5"><title>Comment.taskId → Task.id</title></path>
 <line x1="201" y1="307.5" x2="186" y2="299.5" stroke="#5b7fa6" stroke-width="1.6"/>
 <line x1="201" y1="299.5" x2="186" y2="299.5" stroke="#5b7fa6" stroke-width="1.6"/>
 <line x1="201" y1="291.5" x2="186" y2="299.5" stroke="#5b7fa6" stroke-width="1.6"/>
 <line x1="271" y1="67.5" x2="271" y2="83.5" stroke="#5b7fa6" stroke-width="1.8"/>
-<rect x="212.9" y="180" width="42.2" height="15" rx="3" fill="#ffffff" fill-opacity="0.88"/>
-<text x="234" y="191" font-size="10.5" text-anchor="middle" fill="#6b7a89">taskId</text>
 <path d="M36 318.5 L18 318.5 L18 75.5 L36 75.5" fill="none" stroke="#5b7fa6" stroke-width="1.5"><title>Comment.authorId → User.id</title></path>
 <line x1="21" y1="310.5" x2="36" y2="318.5" stroke="#5b7fa6" stroke-width="1.6"/>
 <line x1="21" y1="318.5" x2="36" y2="318.5" stroke="#5b7fa6" stroke-width="1.6"/>
 <line x1="21" y1="326.5" x2="36" y2="318.5" stroke="#5b7fa6" stroke-width="1.6"/>
 <line x1="25" y1="67.5" x2="25" y2="83.5" stroke="#5b7fa6" stroke-width="1.8"/>
-<rect x="2" y="189.5" width="51.7" height="15" rx="3" fill="#ffffff" fill-opacity="0.88"/>
-<text x="27.8" y="200.5" font-size="10.5" text-anchor="middle" fill="#6b7a89">authorId</text>
 <g><title>Tenant</title>
 <rect x="540.1" y="36" width="150" height="95" rx="6" fill="#ffffff" stroke="#8aa0b8" stroke-width="1.4"/>
 <path d="M540.1 42 a6 6 0 0 1 6 -6 h138 a6 6 0 0 1 6 6 v24 h-150 Z" fill="#2f6b7c"/>
@@ -127,4 +115,16 @@
 <text x="46" y="341.5" font-size="12.5" fill="#1c2733">body<title>body String NOT NULL</title></text>
 <text x="176" y="341.5" font-size="11.5" text-anchor="end" fill="#6b7a89">String</text>
 </g>
+<rect x="335.2" y="2" width="55.7" height="16" rx="3" fill="#ffffff" fill-opacity="1"/>
+<text x="363.1" y="13.5" font-size="10.5" text-anchor="middle" fill="#6b7a89">tenantId</text>
+<rect x="464.3" y="179.5" width="55.7" height="16" rx="3" fill="#ffffff" fill-opacity="1"/>
+<text x="492.1" y="191" font-size="10.5" text-anchor="middle" fill="#6b7a89">tenantId</text>
+<rect x="204.4" y="179.5" width="59.3" height="16" rx="3" fill="#ffffff" fill-opacity="1"/>
+<text x="234" y="191" font-size="10.5" text-anchor="middle" fill="#6b7a89">projectId</text>
+<rect x="229" y="96.5" width="58" height="16" rx="3" fill="#ffffff" fill-opacity="1"/>
+<text x="258" y="108" font-size="10.5" text-anchor="middle" fill="#6b7a89">Assignee</text>
+<rect x="210.9" y="179.5" width="46.2" height="16" rx="3" fill="#ffffff" fill-opacity="1"/>
+<text x="234" y="191" font-size="10.5" text-anchor="middle" fill="#6b7a89">taskId</text>
+<rect x="2" y="189" width="55.7" height="16" rx="3" fill="#ffffff" fill-opacity="1"/>
+<text x="29.8" y="200.5" font-size="10.5" text-anchor="middle" fill="#6b7a89">authorId</text>
 </svg>

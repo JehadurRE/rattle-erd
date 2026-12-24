@@ -2613,7 +2613,9 @@ fn render(sch: &Schema, lay: &Layout, routes: &Vec<Vec<Pt>>, opts: &Opts, th: &T
             fmt(x0 - 6.0), fmt(y0 - 8.0), esc(&th.muted), esc(g)
         ));
     }
-    // edges under boxes
+    // edges under boxes; labels collect in their own layer so every
+    // pill is drawn after all connector paths (no line through text)
+    let mut labels = String::new();
     for (ri, route) in routes.iter().enumerate() {
         let rel = &sch.rels[ri];
         let mut d = String::new();
@@ -2656,15 +2658,17 @@ fn render(sch: &Schema, lay: &Layout, routes: &Vec<Vec<Pt>>, opts: &Opts, th: &T
             if rel.from == rel.to && route.len() >= 4 {
                 mid = ((route[2].0 + route[3].0) / 2.0, route[2].1 - 9.0);
             }
-            let tw = text_w(&label, 10.5) + 8.0;
+            let tw = text_w(&label, 10.5) + 12.0;
             let mut mid = mid;
             mid.0 = mid.0.max(tw / 2.0 + 2.0).min(lay.width - tw / 2.0 - 2.0);
             mid.1 = mid.1.max(10.0).min(lay.height - 4.0);
-            o.push_str(&format!(
-                "<rect x=\"{}\" y=\"{}\" width=\"{}\" height=\"15\" rx=\"3\" fill=\"{}\" fill-opacity=\"0.88\"/>\n",
-                fmt(mid.0 - tw / 2.0), fmt(mid.1 - 7.5), fmt(tw), esc(&th.label_bg)
+            // fully opaque pill in the canvas colour: a connector
+            // segment under the label must never bleed through text
+            labels.push_str(&format!(
+                "<rect x=\"{}\" y=\"{}\" width=\"{}\" height=\"16\" rx=\"3\" fill=\"{}\" fill-opacity=\"1\"/>\n",
+                fmt(mid.0 - tw / 2.0), fmt(mid.1 - 8.0), fmt(tw), esc(&th.label_bg)
             ));
-            o.push_str(&format!(
+            labels.push_str(&format!(
                 "<text x=\"{}\" y=\"{}\" font-size=\"10.5\" text-anchor=\"middle\" fill=\"{}\">{}</text>\n",
                 fmt(mid.0), fmt(mid.1 + 3.5), esc(&th.muted), esc(&label)
             ));
@@ -2779,6 +2783,8 @@ fn render(sch: &Schema, lay: &Layout, routes: &Vec<Vec<Pt>>, opts: &Opts, th: &T
         }
         o.push_str("</g>\n");
     }
+    // labels last: pills stay readable over connectors and box edges
+    o.push_str(&labels);
     o.push_str("</svg>\n");
     o
 }

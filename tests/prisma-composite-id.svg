@@ -6,8 +6,6 @@
 <line x1="267" y1="51" x2="282" y2="51" stroke="#5b7fa6" stroke-width="1.6"/>
 <line x1="267" y1="59" x2="282" y2="51" stroke="#5b7fa6" stroke-width="1.6"/>
 <line x1="197" y1="59" x2="197" y2="43" stroke="#5b7fa6" stroke-width="1.8"/>
-<rect x="216" y="34.5" width="35.9" height="15" rx="3" fill="#ffffff" fill-opacity="0.88"/>
-<text x="234" y="45.5" font-size="10.5" text-anchor="middle" fill="#6b7a89">items</text>
 <g><title>OrderItem</title>
 <rect x="36" y="36" width="150" height="95" rx="6" fill="#ffffff" stroke="#8aa0b8" stroke-width="1.4"/>
 <path d="M36 42 a6 6 0 0 1 6 -6 h138 a6 6 0 0 1 6 6 v24 h-150 Z" fill="#2f4b7c"/>
@@ -30,4 +28,6 @@
 <text x="422" y="79.5" font-size="11.5" text-anchor="end" fill="#6b7a89">Int</text>
 <text x="395.8" y="79" font-size="9.5" font-weight="bold" text-anchor="end" fill="#2f4b7c">PK</text>
 </g>
+<rect x="214" y="34" width="39.9" height="16" rx="3" fill="#ffffff" fill-opacity="1"/>
+<text x="234" y="45.5" font-size="10.5" text-anchor="middle" fill="#6b7a89">items</text>
 </svg>

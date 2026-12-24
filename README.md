@@ -43,21 +43,26 @@ curl -fsSL https://raw.githubusercontent.com/JehadurRE/rattle-erd/main/install.s
 That installs `rattle-erd` into `~/.local/bin` (override with
 `INSTALL_DIR`; pin a tag with `RATTLE_ERD_VERSION=v0.1.0`).
 
-From source (needs `rattle-run` from the community rattleup prebuilt
-toolchain, release `rattle-3237c1496`, on your `PATH`):
+From source, with the Rattle toolchain container image (the same
+`ghcr.io/rattle-tools/rattle:full` image CI uses; the community
+rattleup prebuilt release the sister projects used is no longer
+downloadable):
 
 ```sh
 git clone https://github.com/JehadurRE/rattle-erd
 cd rattle-erd
-rattle-run --release --build-only -o build/rattle-erd src/main.rt
+mkdir -p build
+docker run --rm --user root -e HOME=/tmp -v "$PWD:/src" -w /src \
+  --entrypoint sh ghcr.io/rattle-tools/rattle:full -c \
+  'rattle-build --proved --release -o /src/build/rattle-erd src/main.rt'
 ./build/rattle-erd --version
 ```
 
-Docker (no published image yet — build the binary first, then the
-`FROM scratch` image copies it in):
+Docker (no published image yet — build the binary first as above,
+then the `FROM scratch` image copies it in):
 
 ```sh
-rattle-run --release --build-only -o rattle-erd src/main.rt
+cp build/rattle-erd ./rattle-erd
 docker build -t rattle-erd .
 docker run --rm -i rattle-erd - < schema.sql > erd.svg
 ```

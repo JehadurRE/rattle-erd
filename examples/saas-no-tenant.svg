@@ -6,30 +6,22 @@
 <line x1="21" y1="94.5" x2="36" y2="94.5" stroke="#5b7fa6" stroke-width="1.6"/>
 <line x1="21" y1="102.5" x2="36" y2="94.5" stroke="#5b7fa6" stroke-width="1.6"/>
 <line x1="31.1" y1="272.5" x2="31.1" y2="288.5" stroke="#5b7fa6" stroke-width="1.8"/>
-<rect x="2" y="180" width="55.3" height="15" rx="3" fill="#ffffff" fill-opacity="0.88"/>
-<text x="29.6" y="191" font-size="10.5" text-anchor="middle" fill="#6b7a89">projectId</text>
 <path d="M198.1 113.5 L246.1 113.5 L246.1 75.5 L294.1 75.5" fill="none" stroke="#5b7fa6" stroke-width="1.5"><title>Task.assigneeId → User.id</title></path>
 <line x1="213.1" y1="121.5" x2="198.1" y2="113.5" stroke="#5b7fa6" stroke-width="1.6"/>
 <line x1="213.1" y1="113.5" x2="198.1" y2="113.5" stroke="#5b7fa6" stroke-width="1.6"/>
 <line x1="213.1" y1="105.5" x2="198.1" y2="113.5" stroke="#5b7fa6" stroke-width="1.6"/>
 <line x1="283.1" y1="67.5" x2="283.1" y2="83.5" stroke="#5b7fa6" stroke-width="1.8"/>
 <circle cx="272.1" cy="75.5" r="4.5" fill="none" stroke="#5b7fa6" stroke-width="1.6"/>
-<rect x="195.1" y="97" width="54" height="15" rx="3" fill="#ffffff" fill-opacity="0.88"/>
-<text x="222.1" y="108" font-size="10.5" text-anchor="middle" fill="#6b7a89">Assignee</text>
 <path d="M540.1 94.5 L492.1 94.5 L492.1 18 L246.1 18 L246.1 75.5 L198.1 75.5" fill="none" stroke="#5b7fa6" stroke-width="1.5"><title>Comment.taskId → Task.id</title></path>
 <line x1="525.1" y1="86.5" x2="540.1" y2="94.5" stroke="#5b7fa6" stroke-width="1.6"/>
 <line x1="525.1" y1="94.5" x2="540.1" y2="94.5" stroke="#5b7fa6" stroke-width="1.6"/>
 <line x1="525.1" y1="102.5" x2="540.1" y2="94.5" stroke="#5b7fa6" stroke-width="1.6"/>
 <line x1="209.1" y1="83.5" x2="209.1" y2="67.5" stroke="#5b7fa6" stroke-width="1.8"/>
-<rect x="348" y="2.5" width="42.2" height="15" rx="3" fill="#ffffff" fill-opacity="0.88"/>
-<text x="369.1" y="13.5" font-size="10.5" text-anchor="middle" fill="#6b7a89">taskId</text>
 <path d="M540.1 113.5 L492.1 113.5 L492.1 75.5 L444.1 75.5" fill="none" stroke="#5b7fa6" stroke-width="1.5"><title>Comment.authorId → User.id</title></path>
 <line x1="525.1" y1="105.5" x2="540.1" y2="113.5" stroke="#5b7fa6" stroke-width="1.6"/>
 <line x1="525.1" y1="113.5" x2="540.1" y2="113.5" stroke="#5b7fa6" stroke-width="1.6"/>
 <line x1="525.1" y1="121.5" x2="540.1" y2="113.5" stroke="#5b7fa6" stroke-width="1.6"/>
 <line x1="455.1" y1="83.5" x2="455.1" y2="67.5" stroke="#5b7fa6" stroke-width="1.8"/>
-<rect x="490.3" y="97" width="51.7" height="15" rx="3" fill="#ffffff" fill-opacity="0.88"/>
-<text x="516.1" y="108" font-size="10.5" text-anchor="middle" fill="#6b7a89">authorId</text>
 <g><title>Tenant</title>
 <rect x="294.1" y="241" width="150" height="95" rx="6" fill="#ffffff" stroke="#8aa0b8" stroke-width="1.4"/>
 <path d="M294.1 247 a6 6 0 0 1 6 -6 h138 a6 6 0 0 1 6 6 v24 h-150 Z" fill="#2f6b7c"/>
@@ -111,4 +103,12 @@
 <text x="550.1" y="136.5" font-size="12.5" fill="#1c2733">body<title>body String NOT NULL</title></text>
 <text x="680.1" y="136.5" font-size="11.5" text-anchor="end" fill="#6b7a89">String</text>
 </g>
+<rect x="2" y="179.5" width="59.3" height="16" rx="3" fill="#ffffff" fill-opacity="1"/>
+<text x="31.6" y="191" font-size="10.5" text-anchor="middle" fill="#6b7a89">projectId</text>
+<rect x="193.1" y="96.5" width="58" height="16" rx="3" fill="#ffffff" fill-opacity="1"/>
+<text x="222.1" y="108" font-size="10.5" text-anchor="middle" fill="#6b7a89">Assignee</text>
+<rect x="346" y="2" width="46.2" height="16" rx="3" fill="#ffffff" fill-opacity="1"/>
+<text x="369.1" y="13.5" font-size="10.5" text-anchor="middle" fill="#6b7a89">taskId</text>
+<rect x="488.3" y="96.5" width="55.7" height="16" rx="3" fill="#ffffff" fill-opacity="1"/>
+<text x="516.1" y="108" font-size="10.5" text-anchor="middle" fill="#6b7a89">authorId</text>
 </svg>

@@ -26,8 +26,10 @@ release/launch; never tag/release without JR).
   108.77 ms medians (5/30/150 tables), competitors not measured.
 
 ## Build & test
-- Toolchain: community rattleup prebuilt, release rattle-3237c1496.
-- Build: `bin/rattle-run --build-only -o build/rattle-erd src/main.rt`
+- Toolchain: ghcr.io/rattle-tools/rattle:full container image (the
+  community rattleup prebuilt release returns 404); locally a
+  rattle-run on PATH / in ~/workspace/rattle-toolchain also works.
+- Build: `rattle-run --build-only -o build/rattle-erd src/main.rt`
   (`--release`, `--proved` variants). `RATTLE_RUN` env overrides in tests.
 - Test: `./tests/run.sh` (42 golden fixtures + CLI/filter/fuzz checks).
 - CI: .github/workflows/ci.yml runs build/tests/--check/--proved in

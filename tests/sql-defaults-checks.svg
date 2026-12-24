@@ -4,8 +4,6 @@
 <path d="M297.4 94.5 L249.4 94.5 L249.4 75.5 L201.4 75.5" fill="none" stroke="#5b7fa6" stroke-width="1.5"><title>reviews.product_id → products.id</title></path>
 <line x1="286.4" y1="86.5" x2="286.4" y2="102.5" stroke="#5b7fa6" stroke-width="1.8"/>
 <line x1="212.4" y1="83.5" x2="212.4" y2="67.5" stroke="#5b7fa6" stroke-width="1.8"/>
-<rect x="243.4" y="78" width="59.9" height="15" rx="3" fill="#ffffff" fill-opacity="0.88"/>
-<text x="273.4" y="89" font-size="10.5" text-anchor="middle" fill="#6b7a89">product_id</text>
 <g><title>products</title>
 <rect x="36" y="36" width="165.4" height="114" rx="6" fill="#ffffff" stroke="#8aa0b8" stroke-width="1.4"/>
 <path d="M36 42 a6 6 0 0 1 6 -6 h153.4 a6 6 0 0 1 6 6 v24 h-165.4 Z" fill="#2f6b7c"/>
@@ -37,4 +35,6 @@
 <text x="456.9" y="117.5" font-size="11.5" text-anchor="end" fill="#6b7a89">int</text>
 <text x="434.6" y="117" font-size="9.5" font-weight="bold" text-anchor="end" fill="#2f4b7c">UK</text>
 </g>
+<rect x="241.4" y="77.5" width="63.9" height="16" rx="3" fill="#ffffff" fill-opacity="1"/>
+<text x="273.4" y="89" font-size="10.5" text-anchor="middle" fill="#6b7a89">product_id</text>
 </svg>
